@@ -1,0 +1,9 @@
+add_executable(awg_test_selfhosted test_selfhosted.cpp)
+target_compile_features(awg_test_selfhosted PRIVATE cxx_std_20)
+target_link_libraries(awg_test_selfhosted PRIVATE awg_service awg_awg awg_gateway GTest::gtest_main)
+add_test(NAME service_selfhosted COMMAND awg_test_selfhosted)
+
+add_executable(awg_test_filter_resolver test_filter_resolver.cpp)
+target_compile_features(awg_test_filter_resolver PRIVATE cxx_std_20)
+target_link_libraries(awg_test_filter_resolver PRIVATE awg_service awg_filter awg_resolver awg_policy awg_ports GTest::gtest_main)
+add_test(NAME service_filter_resolver COMMAND awg_test_filter_resolver)

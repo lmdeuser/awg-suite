@@ -1,0 +1,14 @@
+# Banned proprietary, telemetry, analytics, crash-reporting, and deprecated crypto SDKs
+com.google.android.gms
+com.google.firebase
+com.crashlytics
+io.sentry
+com.onesignal
+com.google.android.play
+com.appsflyer
+com.mixpanel
+com.amplitude
+com.segment.analytics
+io.branch.sdk
+androidx.security:security-crypto
+EncryptedFile

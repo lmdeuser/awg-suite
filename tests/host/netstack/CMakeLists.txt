@@ -1,0 +1,4 @@
+add_executable(awg_test_netstack_tunbridge test_netstack_tunbridge.cpp)
+target_compile_features(awg_test_netstack_tunbridge PRIVATE cxx_std_20)
+target_link_libraries(awg_test_netstack_tunbridge PRIVATE awg_netstack awg_net GTest::gtest_main)
+add_test(NAME netstack_tunbridge COMMAND awg_test_netstack_tunbridge)

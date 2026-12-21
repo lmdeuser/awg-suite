@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "android_app_version": "0.2.0",
+  "version_code": 2,
+  "policy_contract_version": 1,
+  "references": {
+    "networkmanager_amneziawg": {
+      "repo": "ssh://git@forge.example/owner/networkmanager-amneziawg.git",
+      "tag": "v1.0.19",
+      "commit_sha": "a8c671040d85f3f118754fa7a6f2a8d1e676047e",
+      "files_sha256": {
+        "src/policyd/nftables_mgr.py": "8b29b613089c1ff0dc584788b283ff93a06b22e600421e7c428e5f5c9691e374",
+        "src/policyd/daemon.py": "c7dc0f42af6c9839514ccd660eb86bdee11f42f220d5386a5c8e5363f3b3202d",
+        "src/policyd/ru_feed.py": "bfe97c305a37a4a437c0ae364e05fc98f0160e0eeec8c25f33597caf0be4af22",
+        "src/policyd/unbound_mgr.py": "f2328ed3211e61a59191e0765343e1dd05495f2966381613e67d285d2dedf14f",
+        "src/policyd/horizon_probe.py": "e3f6c2ac903ccd7303dcc074b20c77cab78a34b7b083c5308ae6bbd979e92571",
+        "src/policyd/policy_rules.py": "c8b975e601051338c4507084a89a956e02619097d43599639ccfcb2a09b8d268",
+        "src/policyd/bootstrap_dns.py": "5a4b764d81f99eea228aceb0b166f66cc7fa92e2043a69f76e4a67826571583d",
+        "src/policyd/audit.py": "ed8112e31289e7b0be64cda2dc066b4c94d3f8fa51e5907e35cb8145a9c4933c",
+        "src/unbound/awg_dns_nft.py": "ec5d27127e102ae351f14340dc47f674399a589e3fbb56262dcb99ddfe764f04",
+        "src/core/awg_profile.cpp": "59024ed8b2df71eb8f0f47825c6a492d71dae443122a1bfd64ae3ce30b78e043",
+        "src/core/amnezia_codec.cpp": "7100140fff53a8d75d645bacb26f91f2ab6713f563aaeab7adf1bb5355b840af",
+        "src/server-mgr/gateway_client.cpp": "054ebe4de96584843dd7a96cfe78cf946af23d8bb4d6fd81284d14ce1f6d421c"
+      }
+    },
+    "homegw": {
+      "version": "2.9.142",
+      "source_manifest_sha256": "5196474bd85630b165a41eceacfadc9edcf29250ba06d464369b1575ac670d92",
+      "files_sha256": {
+        "sbin/ru-routes.sh": "5289fa56768b13401708a24096a6cc81a9c94e30a69b35a765c9cf155b7b069a",
+        "sbin/ru-bypass-update.sh": "3b05261714aa3828992fd33f1f8f9f7444bd8cad00664e606196fbf95f4f491f",
+        "sbin/homegw-adblock-update.sh": "59d9484b544f535e699fed08b84949f92cba5638ffa2c5876b8a5ecc768527ed",
+        "etc/homegw/adblock-extra": "639a8d2663a869842d96733926080a46e426f828c2f5a7630543312f3f499afa",
+        "etc/homegw/doh-endpoints": "a8d7f92e6ed0d1fbaf69853f44276b23378264dca238e2847a5fb4507e216717",
+        "webui/backend/homegw_ui/vpn_policy.py": "8b95b3b1120572a6b2ec6cb695d883b35362a71fc759c7073baea99935f3919b",
+        "webui/backend/homegw_ui/writers/dns.py": "769e06a24349991fbcae6a533a413c1b1e8e5f132e3d0c7aee2c0cf1aa26d48a",
+        "webui/backend/homegw_ui/writers/vpn.py": "621fbf19fd0ed6012b2f8581bb8ca935cc851eed909a7d5ddaf9c291d3e52956"
+      }
+    }
+  },
+  "vendor_manifest_sha256": "6384adf70f8abd62b40971b39519d3efed2e35208c068010c32237e68ce0c1a7",
+  "parity_vectors_sha256": "6e2f25be75945d3a2be1e6f24a0f6b2adb42bc8323f979090f7af765a9ccf022"
+}

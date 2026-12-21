@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "ticket": "M2-001",
+  "vectors": [
+    {
+      "id": "sp_hex_exact",
+      "expr": "<b 0xdeadbeef> <b 0X0102>",
+      "expect_ok": true,
+      "expect_hex": "deadbeef0102"
+    },
+    {
+      "id": "sp_random_16",
+      "expr": "<r 16>",
+      "expect_ok": true,
+      "expect_len": 16
+    },
+    {
+      "id": "sp_reject_over_1000",
+      "expr": "<r 1001>",
+      "expect_ok": false
+    },
+    {
+      "id": "sp_reject_zero_r",
+      "expr": "<r 0>",
+      "expect_ok": false
+    },
+    {
+      "id": "sp_reject_over_8192",
+      "expr": "<r 1000><r 1000><r 1000><r 1000><r 1000><r 1000><r 1000><r 1000><r 193>",
+      "expect_ok": false
+    },
+    {
+      "id": "sp_reject_unknown_tag",
+      "expr": "<t>",
+      "expect_ok": false
+    },
+    {
+      "id": "sp_reject_odd_hex",
+      "expr": "<b 0xabc>",
+      "expect_ok": false
+    }
+  ]
+}

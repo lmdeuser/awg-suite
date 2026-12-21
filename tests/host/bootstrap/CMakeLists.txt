@@ -1,0 +1,10 @@
+add_executable(awg_test_dot_bootstrap test_dot_bootstrap.cpp)
+target_compile_features(awg_test_dot_bootstrap PRIVATE cxx_std_20)
+target_compile_definitions(awg_test_dot_bootstrap PRIVATE AWG_BOOTSTRAP_VECTORS_PATH="${CMAKE_SOURCE_DIR}/tests/parity/m1/bootstrap_vectors.json")
+target_link_libraries(awg_test_dot_bootstrap PRIVATE awg_bootstrap awg_ports awg::ssl awg::crypto GTest::gtest_main)
+add_test(NAME bootstrap_dot COMMAND awg_test_dot_bootstrap)
+
+add_executable(awg_test_tunnel_bridge test_tunnel_bridge.cpp)
+target_compile_features(awg_test_tunnel_bridge PRIVATE cxx_std_20)
+target_link_libraries(awg_test_tunnel_bridge PRIVATE awg_bootstrap awg_resolver awg_ports awg::event_core GTest::gtest_main)
+add_test(NAME bootstrap_tunnel_bridge COMMAND awg_test_tunnel_bridge)

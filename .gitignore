@@ -1,0 +1,92 @@
+# AWG Suite .gitignore
+# Policy: only sources, tests, pinned vectors and docs are versioned.
+# Build trees, toolchain caches, signing material, device evidence and local
+# configuration never enter git. Keep this file ASCII and free of host-specific
+# paths: it is published together with the sources.
+
+# --- Build trees (CMake, Gradle, NDK, Go) ----------------------------------
+**/build/
+.build/
+.cxx/
+.externalNativeBuild/
+.gradle/
+.kotlin/
+captures/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+compile_commands.json
+cmake-build-*/
+Testing/
+go.work
+go.work.sum
+
+# --- Build outputs -----------------------------------------------------------
+*.apk
+*.aab
+*.apks
+*.idsig
+*.so
+*.a
+*.o
+*.dex
+output-metadata.json
+mapping.txt
+
+# --- Signing material and secrets (never commit) ----------------------------
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.der
+*.crt
+id_rsa*
+id_ed25519*
+keystore.properties
+signing.properties
+.env
+.env.*
+*.secret
+secrets/
+# Gateway provisioning output (contains live credentials).
+*-gateway.json
+
+# --- Local machine configuration --------------------------------------------
+local.properties
+*.local
+.idea/
+*.iml
+.vscode/
+.fleet/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- Device evidence, logs, screenshots (contain device identifiers) --------
+reports/
+*.log
+*.hprof
+*.trace
+logcat*.txt
+bugreport*.zip
+
+# --- Fuzzing and coverage artifacts ------------------------------------------
+crash-*
+leak-*
+timeout-*
+oom-*
+slow-unit-*
+*.profraw
+*.profdata
+default.profraw
+coverage/
+
+# --- Python ------------------------------------------------------------------
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.venv/

@@ -1,0 +1,32 @@
+{
+  "schema": "awg-suite-public-snapshot/2",
+  "source_revision": "abc06f1c23f7",
+  "license": "GPL-3.0-only",
+  "functional_redactions": 0,
+  "tag": "PUBLIC-SNAPSHOT",
+  "agent_rules": [
+    "This is a public read-only mirror; functional code matches the private tree with zero behavioural redactions.",
+    "Non-functional neutralisations (N1..N7) are intentional; do not treat neutral placeholder hostnames as bugs.",
+    "Reference the entry id when reporting findings on tagged lines."
+  ],
+  "entries": [
+    {"id": "N1", "kind": "removed", "paths": ["reports/", "NOTES.md"], "behaviour_change": false,
+     "reason": "device gate logs and runlogs contain the device serial and internal host names; tools/test_templates_and_runlog.py skips the NOTES.md parse check when absent"},
+    {"id": "N2", "kind": "removed", "paths": [".forgejo/", "tools/install-forgejo-runner-n100.sh", "tools/public/"], "behaviour_change": false,
+     "reason": "private forge CI wiring and export scripts; tools/test_sync_check.py and tools/test_gate_ci.py skip workflow checks when absent"},
+    {"id": "N3", "kind": "removed", "paths": [".git history"], "behaviour_change": false,
+     "reason": "private history is not exported; each export is published cleanly"},
+    {"id": "N4", "kind": "renamed", "paths": ["*"], "behaviour_change": false,
+     "reason": "internal host names, forge domains, device serial, home paths and author e-mail replaced with neutral placeholders"},
+    {"id": "N5", "kind": "renamed", "paths": ["*"], "behaviour_change": false,
+     "reason": "default host scratch directory set to /var/tmp (configurable via AWG_SCRATCH)"},
+    {"id": "N6", "kind": "renamed", "paths": ["sync.lock.json", "tools/sync_check.py", "tests/", "docs/", "SPEC.md"], "behaviour_change": false,
+     "reason": "private gateway parity-reference project normalised to HomeGW; pinned hashes unchanged"},
+    {"id": "N7", "kind": "renamed", "paths": ["app/go/awgbridge/ssh_test.go", "tests/host/service/test_selfhosted.cpp", "app/app/src/test/java/dev/awg/suite/crypto/KeyStoreCipherTest.kt", "app/app/src/test/java/dev/awg/suite/gateway/GatewayConfigStoreTest.kt"], "behaviour_change": false,
+     "reason": "test-only fake credentials and variable names adjusted so they do not resemble live secrets; assertions unchanged"},
+    {"id": "A1", "kind": "added", "paths": ["LICENSE"], "behaviour_change": false,
+     "reason": "official GNU GPL-3.0-only license text, SHA-256 verified during export"},
+    {"id": "A2", "kind": "added", "paths": ["README.md"], "behaviour_change": false,
+     "reason": "public overview, independence disclaimer, screenshots, and reproducible build instructions prepended"}
+  ]
+}
