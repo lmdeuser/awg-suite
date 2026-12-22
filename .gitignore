@@ -20,6 +20,11 @@ cmake-build-*/
 Testing/
 go.work
 go.work.sum
+.vendor-cache/
+vendor-cache/
+.cache/
+.scratch/
+proguard/
 
 # --- Build outputs -----------------------------------------------------------
 *.apk
@@ -32,6 +37,12 @@ go.work.sum
 *.dex
 output-metadata.json
 mapping.txt
+SHA256SUMS*
+*.orig
+*.rej
+*.bak
+*.tmp
+*.part
 
 # --- Signing material and secrets (never commit) ----------------------------
 *.jks
@@ -48,8 +59,14 @@ signing.properties
 .env
 .env.*
 *.secret
+*.token
 secrets/
-# Gateway provisioning output (contains live credentials).
+# Private VPN configs, keys and gateway provisioning output (never commit).
+*.conf
+*.vpn
+*.backup
+*.key
+!app/app/src/main/assets/root.key
 *-gateway.json
 
 # --- Local machine configuration --------------------------------------------

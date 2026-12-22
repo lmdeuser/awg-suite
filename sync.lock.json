@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "android_app_version": "0.2.0",
-  "version_code": 2,
+  "android_app_version": "0.2.1",
+  "version_code": 3,
   "policy_contract_version": 1,
   "references": {
     "networkmanager_amneziawg": {
@@ -38,6 +38,6 @@
       }
     }
   },
-  "vendor_manifest_sha256": "6384adf70f8abd62b40971b39519d3efed2e35208c068010c32237e68ce0c1a7",
+  "vendor_manifest_sha256": "742475777cf6cf8c2e9940ae2bd1c9210f887147662085e197c4821583e69f80",
   "parity_vectors_sha256": "6e2f25be75945d3a2be1e6f24a0f6b2adb42bc8323f979090f7af765a9ccf022"
 }

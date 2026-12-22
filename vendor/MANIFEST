@@ -28,9 +28,9 @@ fmt 12.1.0 https://github.com/fmtlib/fmt/archive/refs/tags/12.1.0.tar.gz ea7de42
 # Go, one c-archive from app/go/awgbridge (ADR 0002). Build authority is
 # go.sum; these rows are the audited source tarballs of the same tags.
 amneziawg-go 3.1.20261116 https://github.com/amnezia-vpn/amneziawg-go/archive/refs/tags/v3.1.20261116.tar.gz 5390f79949b9972669d006de95778ea9883fc16f7712a8b9ebfe63f96b52cf57 - MIT go-awg
-golang-x-crypto 0.42.0 https://github.com/golang/crypto/archive/refs/tags/v0.42.0.tar.gz 4f0c623e94394b192af9afb187954b84af65cf0cb6aab852b14323c60506aa63 - BSD-3-Clause go-awg-dep
-golang-x-net 0.44.0 https://github.com/golang/net/archive/refs/tags/v0.44.0.tar.gz 5ef238b9b87c6e42eb175fa5d598bd39f3a08e58cf2e310e585106a4634019cb - BSD-3-Clause go-awg-dep
-golang-x-sys 0.36.0 https://github.com/golang/sys/archive/refs/tags/v0.36.0.tar.gz 5a4963997b147e64a840afb93c662bf4e320a3089d4540b7c0cbc982ad09bc2a - BSD-3-Clause go-awg-dep
+golang-x-crypto 0.52.0 https://github.com/golang/crypto/archive/refs/tags/v0.52.0.tar.gz ff347c068bf7bc9affc18579ef637740750aa269f9c0afb82d4f3a7a9269a20f - BSD-3-Clause go-awg-dep
+golang-x-net 0.54.0 https://github.com/golang/net/archive/refs/tags/v0.54.0.tar.gz f59e5061008036fc1e26833d0ac939372ff8eb14a184cf7a83e217677f62bef3 - BSD-3-Clause go-awg-dep
+golang-x-sys 0.45.0 https://github.com/golang/sys/archive/refs/tags/v0.45.0.tar.gz 5ffcccf93ea6dc5fc7b315e49f8cdc5ec21763ffcd97c96ba262a565101a3107 - BSD-3-Clause go-awg-dep
 libagw 1.0.9 https://github.com/amnezia-vpn/libagw/archive/refs/tags/v1.0.9.tar.gz e58d7c1ee708a611168b3cde20e8f159c75bb4af60bbdac3666427cf66674ffe - GPL-3.0-only go-gateway
 #
 # Host tests only, never linked into the APK
