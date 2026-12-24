@@ -1,0 +1,45 @@
+add_executable(awg_test_iface test_awg_iface.cpp)
+target_compile_features(awg_test_iface PRIVATE cxx_std_20)
+target_include_directories(awg_test_iface PRIVATE "${CMAKE_SOURCE_DIR}/tests/host/fakes")
+target_link_libraries(awg_test_iface PRIVATE awg_awg awg_ports GTest::gtest_main)
+add_test(NAME awg_iface COMMAND awg_test_iface)
+
+add_executable(awg_test_send_payload test_send_payload.cpp)
+target_compile_features(awg_test_send_payload PRIVATE cxx_std_20)
+target_include_directories(awg_test_send_payload PRIVATE "${CMAKE_SOURCE_DIR}/tests/host/fakes")
+target_link_libraries(awg_test_send_payload PRIVATE awg_awg awg_ports GTest::gtest_main)
+add_test(NAME awg_send_payload COMMAND awg_test_send_payload)
+
+add_executable(awg_test_watchdog test_watchdog.cpp)
+target_compile_features(awg_test_watchdog PRIVATE cxx_std_20)
+target_include_directories(awg_test_watchdog PRIVATE "${CMAKE_SOURCE_DIR}/tests/host/fakes")
+target_link_libraries(awg_test_watchdog PRIVATE awg_awg awg_ports GTest::gtest_main)
+add_test(NAME awg_watchdog COMMAND awg_test_watchdog)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(m2_dir "${CMAKE_SOURCE_DIR}/tests/parity/m2")
+set(m2_header "${CMAKE_CURRENT_BINARY_DIR}/m2_vectors.hpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    vector_header.py "${m2_dir}/awg_profile_vectors.json" "${m2_dir}/amnezia_codec_vectors.json")
+execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/vector_header.py" "${m2_dir}"
+    OUTPUT_FILE "${m2_header}" COMMAND_ERROR_IS_FATAL ANY)
+
+add_executable(awg_test_profile test_profile.cpp)
+target_compile_features(awg_test_profile PRIVATE cxx_std_20)
+target_include_directories(awg_test_profile PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(awg_test_profile PRIVATE "${CMAKE_SOURCE_DIR}/tests/host/fakes")
+target_link_libraries(awg_test_profile PRIVATE awg_awg awg_ports GTest::gtest_main)
+add_test(NAME awg_profile COMMAND awg_test_profile)
+
+add_executable(awg_test_codec test_codec.cpp)
+target_compile_features(awg_test_codec PRIVATE cxx_std_20)
+target_include_directories(awg_test_codec PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(awg_test_codec PRIVATE "${CMAKE_SOURCE_DIR}/tests/host/fakes")
+target_link_libraries(awg_test_codec PRIVATE awg_awg awg_ports GTest::gtest_main)
+add_test(NAME awg_codec COMMAND awg_test_codec)
+
+add_executable(awg_test_qr_decoder test_qr_decoder.cpp)
+target_compile_features(awg_test_qr_decoder PRIVATE cxx_std_20)
+target_include_directories(awg_test_qr_decoder PRIVATE "${CMAKE_SOURCE_DIR}/tests/host/fakes")
+target_link_libraries(awg_test_qr_decoder PRIVATE awg_awg awg_ports GTest::gtest_main)
+add_test(NAME awg_qr_decoder COMMAND awg_test_qr_decoder)

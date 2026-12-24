@@ -1,0 +1,114 @@
+# Bundled default DNS filter rules for AWG Suite (offline baseline).
+# Combines HomeGW adblock-extra, high-signal RU/global ad rules, and DoH bootstrap blocks.
+
+# --- HomeGW adblock-extra ---
+0.0.0.0 ads.vk.com
+0.0.0.0 smi2.ru
+0.0.0.0 imasdk.googleapis.com
+0.0.0.0 tracker.my.com
+0.0.0.0 mytracker.mail.ru
+0.0.0.0 trk.mail.ru
+0.0.0.0 tracker.mail.ru
+0.0.0.0 ads.vk.ru
+0.0.0.0 ads.rustore.ru
+0.0.0.0 api.inappstory.ru
+0.0.0.0 rs.mail.ru
+@@||gator.volces.com^
+
+# --- High-impact RU ad networks & telemetry ---
+||yabs.yandex.com^
+||yabs.yandex.by^
+||yabs.yandex.net^
+/^yabs\.yandex\.ru$/
+||yabs.yandex.kz^
+||yandexadexchange.net^
+||startup.mobile.yandex.net^
+||adfox.ru^
+||ads.adfox.ru^
+||banners.adfox.ru^
+||ad.mail.ru^
+||alt-ad.mail.ru^
+||target.my.com^
+||top-fwz1.mail.ru^
+||adriver.ru^
+||relap.io^
+||betweendigital.com^
+||buzzoola.com^
+||otm-r.com^
+||hybrid.ai^
+||mgid.com^
+||directadvert.ru^
+||lentainform.com^
+||recreativ.ru^
+||adbetnet.com^
+||rtbsape.ru^
+||medialand.ru^
+||solta.io^
+||programmatica.com^
+||adhigh.net^
+||trafmag.com^
+||smi24.net^
+||marketgid.com^
+
+# --- Global mobile ad and tracker baseline ---
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||google-analytics.com^
+||app-measurement.com^
+||2mdn.net^
+||adnxs.com^
+||amazon-adsystem.com^
+||moatads.com^
+||adsafeprotected.com^
+||smartadserver.com^
+||teads.tv^
+||sharethrough.com^
+||casalemedia.com^
+||indexww.com^
+||adjust.com^
+||appsflyer.com^
+||amplitude.com^
+||branch.io^
+||sentry.io^
+||appcenter.ms^
+||adcolony.com^
+||applovin.com^
+||unityads.unity3d.com^
+||vungle.com^
+||ironsrc.com^
+||criteo.com^
+||taboola.com^
+||outbrain.com^
+||pubmatic.com^
+||rubiconproject.com^
+||openx.net^
+||scorecardresearch.com^
+||ads.yahoo.com^
+||advertising.com^
+||adsrvr.org^
+||mixpanel.com^
+||flurry.com^
+||chartboost.com^
+||inmobi.com^
+||mopub.com^
+||liftoff.io^
+||startappservice.com^
+||pangle.io^
+||mintegral.com^
+
+# --- Client DoH/DoT/DoQ bootstrap blocks (force fallback to local 10.255.0.1:53) ---
+||dns.google^
+||dns64.dns.google^
+||cloudflare-dns.com^
+||mozilla.cloudflare-dns.com^
+||one.one.one.one^
+||dns.quad9.net^
+||doh.opendns.com^
+||common.dot.dns.yandex.net^
+||doh.dns.sb^
+||dns.nextdns.io^
+||freedns.controld.com^
+||dns.adguard-dns.com^
+||dns.mullvad.net^
+||doh.cleanbrowsing.org^

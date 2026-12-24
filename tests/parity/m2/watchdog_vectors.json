@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "ticket": "M2-001",
+  "path_classifier": [
+    {"id": "pc_in_path", "interface_up": true, "is_default": true, "operator_disabled": false, "rolled_back": false, "expect_state": "in_path", "expect_in_tunnel": true, "expect_expected": true},
+    {"id": "pc_bypassed", "interface_up": true, "is_default": false, "operator_disabled": false, "rolled_back": false, "expect_state": "bypassed", "expect_in_tunnel": false, "expect_expected": false},
+    {"id": "pc_disabled_by_operator", "interface_up": true, "is_default": false, "operator_disabled": true, "rolled_back": false, "expect_state": "disabled_by_operator", "expect_in_tunnel": false, "expect_expected": true},
+    {"id": "pc_rolled_back", "interface_up": true, "is_default": false, "operator_disabled": false, "rolled_back": true, "expect_state": "rolled_back", "expect_in_tunnel": false, "expect_expected": false},
+    {"id": "pc_down", "interface_up": false, "is_default": false, "operator_disabled": false, "rolled_back": false, "expect_state": "down", "expect_in_tunnel": false, "expect_expected": false},
+    {"id": "pc_unknown_missing_iface", "interface_up": null, "is_default": false, "operator_disabled": false, "rolled_back": false, "expect_state": "unknown", "expect_in_tunnel": null, "expect_expected": null}
+  ],
+  "doze_ticks": [
+    {"id": "doze_jump_resets_stall", "d_mono_ms": 1000, "d_boot_ms": 7000, "tx_advanced": true, "rx_advanced": false, "expect_decision": "continue"},
+    {"id": "two_unanswered_tx_fail", "d_mono_ms": 10000, "d_boot_ms": 10000, "tx_advanced": true, "rx_advanced": false, "ticks": 2, "expect_decision": "fail_stale"},
+    {"id": "idle_ticks_never_fail", "d_mono_ms": 10000, "d_boot_ms": 10000, "tx_advanced": false, "rx_advanced": false, "ticks": 5, "expect_decision": "continue"}
+  ],
+  "ru_allowlist": [
+    {"id": "ru_only_reachable", "ru_reachable": true, "global_reachable": false, "expect_allowlist": true},
+    {"id": "both_reachable", "ru_reachable": true, "global_reachable": true, "expect_allowlist": false},
+    {"id": "both_unreachable", "ru_reachable": false, "global_reachable": false, "expect_allowlist": false}
+  ]
+}

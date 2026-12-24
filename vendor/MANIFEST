@@ -1,0 +1,43 @@
+# android/vendor/MANIFEST -- pinned third-party sources (SPEC 5.1, 19.4, 19.5).
+# Columns: name version url sha256 patches license role
+# Checked by tools/vendor_manifest.py check; fetched + verified by `fetch`
+# into $AWG_VENDOR_CACHE (default /srv/ssd/Android/vendor-cache).
+# Hash provenance is recorded in NOTES.md (M0-001).
+#
+# Native, linked into libawgcore.so
+lwip 2.2.1 https://download.savannah.nongnu.org/releases/lwip/lwip-2.2.1.zip 7b622662dba2383d71f874f2e494b54ae948531559c17acbe75797966d646878 - BSD-3-Clause netstack
+unbound 1.26.3 https://nlnetlabs.nl/downloads/unbound/unbound-1.26.3.tar.gz 9a5d920d9bfbfda561a9e14fad286f3d76906d037c5a152c75c895539da5df04 vendor/patches/unbound/0001-outside-network-protect-hook.patch BSD-3-Clause dns-resolver
+openssl 3.5.10 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 - Apache-2.0 tls
+libevent 2.1.13 https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c - BSD-3-Clause event-loop
+libsodium 1.0.22 https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349 - ISC crypto
+quirc 1.2 https://github.com/dlbeer/quirc/archive/refs/tags/v1.2.tar.gz 73c12ea33d337ec38fb81218c7674f57dba7ec0570bddd5c7f7a977c0deb64c5 - ISC qr-decoder
+#
+# AdGuard filter engine: only DnsLibs dnsfilter/ + dns/common + the
+# dns/proxy/dnsproxy_events.h header chain; built by our own CMake target
+# (vendor CMake and conan are not used). Closure pins follow DnsLibs v2.11.2
+# conanfile.py and NativeLibsCommon v8.2.4 conan/recipes (ldns, klib commits).
+# tldregistry ships inside native-libs-common (conan/recipes/tldregistry).
+dnslibs 2.11.2 https://github.com/AdguardTeam/DnsLibs/archive/refs/tags/v2.11.2.tar.gz 3cfe4c6d37f27a26edb61cf97b478693120a44b72b890df0e0a44ab3b06fe4ae - Apache-2.0 filter-engine
+native-libs-common 8.2.4 https://github.com/AdguardTeam/NativeLibsCommon/archive/refs/tags/v8.2.4.tar.gz e2939121d548a9140cff4c5b79959d8b46e5337f5a8c7459e2c4feba0ec4ae50 - Apache-2.0 filter-engine-dep
+ldns 7128ef56649e https://github.com/NLnetLabs/ldns/archive/7128ef56649e0737f236bc5d5d640de38ff0036d.tar.gz bc7b79ef30c998dd10f09311cb645f44befed41f55ac8ea4b41af1aa9bc0ac60 - BSD-3-Clause filter-engine-dep
+klib e1b2a40de8e2 https://github.com/attractivechaos/klib/archive/e1b2a40de8e2a46c05cc5dac9c6e5e8d15ae722c.tar.gz 067f6f71219197cee6d063ee3e774dfd19bbfb4cd20b519bc94280cacde4dba5 - MIT filter-engine-dep
+magic-enum 0.9.5 https://github.com/Neargye/magic_enum/archive/refs/tags/v0.9.5.tar.gz 44ad80db5a72f5047e01d90e18315751d9ac90c0ab42cbea7a6f9ec66a4cd679 - MIT filter-engine-dep
+pcre2 10.49 https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.49/pcre2-10.49.tar.gz 929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae - BSD-3-Clause filter-engine-dep
+fmt 12.1.0 https://github.com/fmtlib/fmt/archive/refs/tags/12.1.0.tar.gz ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea - MIT filter-engine-dep
+#
+# Go, one c-archive from app/go/awgbridge (ADR 0002). Build authority is
+# go.sum; these rows are the audited source tarballs of the same tags.
+amneziawg-go 3.1.20261116 https://github.com/amnezia-vpn/amneziawg-go/archive/refs/tags/v3.1.20261116.tar.gz 5390f79949b9972669d006de95778ea9883fc16f7712a8b9ebfe63f96b52cf57 - MIT go-awg
+golang-x-crypto 0.52.0 https://github.com/golang/crypto/archive/refs/tags/v0.52.0.tar.gz ff347c068bf7bc9affc18579ef637740750aa269f9c0afb82d4f3a7a9269a20f - BSD-3-Clause go-awg-dep
+golang-x-net 0.54.0 https://github.com/golang/net/archive/refs/tags/v0.54.0.tar.gz f59e5061008036fc1e26833d0ac939372ff8eb14a184cf7a83e217677f62bef3 - BSD-3-Clause go-awg-dep
+golang-x-sys 0.45.0 https://github.com/golang/sys/archive/refs/tags/v0.45.0.tar.gz 5ffcccf93ea6dc5fc7b315e49f8cdc5ec21763ffcd97c96ba262a565101a3107 - BSD-3-Clause go-awg-dep
+libagw 1.0.9 https://github.com/amnezia-vpn/libagw/archive/refs/tags/v1.0.9.tar.gz e58d7c1ee708a611168b3cde20e8f159c75bb4af60bbdac3666427cf66674ffe - GPL-3.0-only go-gateway
+#
+# Host tests only, never linked into the APK
+googletest 1.18.0 https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz 6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5 - BSD-3-Clause host-test
+rapidcheck 2c3c4365aca2 https://github.com/emil-e/rapidcheck/archive/2c3c4365aca21ef4e612768fdc95b1ce8b39a651.tar.gz d7c87d2a728b9cd7adec09aed44f34938cd1b0928b373f9b490c5b2f6d5ab9dc - BSD-2-Clause host-test
+#
+# Planned patches (added with their tickets, then listed in column 5):
+#   unbound: services/outside_network.c per-ub_ctx fd protect hook (M1)
+# Link flags for every native target (SPEC 5.1): -Wl,--gc-sections
+#   -Wl,-z,relro -Wl,-z,now -Wl,-z,max-page-size=16384

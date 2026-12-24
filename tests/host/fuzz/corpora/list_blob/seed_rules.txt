@@ -1,0 +1,4 @@
+! Title: AWG host fuzz seed rules
+@@||gator.volces.com^
+||ads.example.com^$important
+||metrics.example.net^$dnstype=A|AAAA

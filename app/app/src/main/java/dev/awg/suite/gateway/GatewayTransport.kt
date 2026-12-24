@@ -1,0 +1,66 @@
+package dev.awg.suite.gateway
+
+import dev.awg.suite.AwgCoreBridge
+import java.io.Closeable
+
+class GatewayTransport private constructor(
+    private val handle: Long,
+    private val store: GatewayConfigStore?,
+) : Closeable {
+    @Volatile private var closed = false
+
+    fun post(endpoint: String, payload: String, options: String? = null): String {
+        check(!closed) { "Gateway transport is closed" }
+        return AwgCoreBridge.nativeGatewayPost(handle, endpoint, payload, options)
+            ?: throw IllegalStateException("Gateway transport returned no result")
+    }
+
+    fun exportState(): String? {
+        check(!closed) { "Gateway transport is closed" }
+        return AwgCoreBridge.nativeGatewayExportState(handle)
+    }
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        try {
+            if (store != null) {
+                AwgCoreBridge.nativeGatewayExportState(handle)?.let { state ->
+                    store.putSecret(GatewaySecretKind.PROXY_STATE, state.toByteArray())
+                }
+            }
+        } finally {
+            AwgCoreBridge.nativeGatewayClose(handle)
+        }
+    }
+
+    companion object {
+        fun create(
+            config: GatewayConfig,
+            netHandle: Long,
+            protector: Any,
+            store: GatewayConfigStore? = null,
+        ): GatewayTransport {
+            AwgCoreBridge.nativeSetProtectCallback(protector)
+            val handle = AwgCoreBridge.nativeGatewayCreate(config.toAbiJson(), netHandle)
+            require(handle != 0L) { "Invalid Gateway transport config or protector" }
+            try {
+                store?.getSecret(GatewaySecretKind.PROXY_STATE)?.let { state ->
+                    try {
+                        val json = String(state)
+                        check(AwgCoreBridge.nativeGatewayImportState(handle, json) == 0) {
+                            "Invalid encrypted Gateway proxy state"
+                        }
+                    } finally {
+                        state.fill(0)
+                    }
+                }
+                return GatewayTransport(handle, store)
+            } catch (failure: RuntimeException) {
+                AwgCoreBridge.nativeGatewayClose(handle)
+                throw failure
+            }
+        }
+    }
+}

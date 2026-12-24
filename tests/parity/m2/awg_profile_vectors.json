@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "ticket": "M2-003",
+  "ref": "nm-amneziawg@a8c6710:src/core/awg_profile.cpp + homegw:writers/vpn.py",
+  "cps_tags": [
+    {"id": "cps_bytes", "expr": "<b 0xdeadbeef>", "expect_ok": true, "decoded_len": 4},
+    {"id": "cps_all_reconciled", "expr": "<b 0x01><t><c><r 4><rc 3><rd 2><d><ds><dz 2>", "expect_ok": true, "decoded_len": 19, "quarantine": true, "reason": "M2-003: original sum omitted the 1-byte literal; replaced by cps_all_reconciled_20"},
+    {"id": "cps_all_reconciled_20", "expr": "<b 0x01><t><c><r 4><rc 3><rd 2><d><ds><dz 2>", "expect_ok": true, "decoded_len": 20},
+    {"id": "cps_reject_r0", "expr": "<r 0>", "expect_ok": false},
+    {"id": "cps_reject_r1001", "expr": "<r 1001>", "expect_ok": false},
+    {"id": "cps_reject_dz0", "expr": "<dz 0>", "expect_ok": false},
+    {"id": "cps_reject_unknown", "expr": "<foo 1>", "expect_ok": false}
+  ],
+  "conf_cases": [
+    {
+      "id": "conf_hook_preup_reject",
+      "conf": "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nPreUp = id\n",
+      "expect_ok": false
+    },
+    {
+      "id": "conf_hpk_s3_11_reject",
+      "conf": "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nS1 = 12\nS2 = 12\nS3 = 11\nS4 = 12\nHeaderProtectionKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
+      "expect_ok": false
+    },
+    {
+      "id": "conf_hpk_repeated_s1_reject",
+      "conf": "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nS1 = 29\nS1 = 11\nS2 = 12\nS3 = 12\nS4 = 12\nHeaderProtectionKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
+      "expect_ok": false
+    },
+    {
+      "id": "conf_h_overlap_default_reject",
+      "conf": "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nH1 = 2\n",
+      "expect_ok": false
+    },
+    {
+      "id": "conf_awg31_hazard_reject",
+      "conf": "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nS1 = 12\nS2 = 12\nS3 = 12\nS4 = 12\nH1 = 1000-2000\nH2 = 3000\nH3 = 4000\nH4 = 5000\nRandomTrailers = on\n",
+      "expect_ok": false
+    },
+    {
+      "id": "conf_awg31_safe_accept",
+      "conf": "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nS1 = 12\nS2 = 12\nS3 = 12\nS4 = 12\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\nHeaderProtectionKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nRandomTrailers = on\nDisableCookies = on\n[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 198.51.100.1:51820\n",
+      "expect_ok": true,
+      "version": "AWG 3.1"
+    }
+  ]
+}

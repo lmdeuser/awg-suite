@@ -1,0 +1,159 @@
+--- a/libunbound/context.h	2026-12-09 14:22:24.000000000 +0500
++++ b/libunbound/context.h	2026-12-15 07:26:29.390680474 +0500
+@@ -130,6 +130,10 @@
+ 	int event_base_malloced;
+ 	/** libworker for event based interface */
+ 	struct libworker* event_worker;
++	/** callback invoked on newly created outgoing sockets */
++	ub_fd_protect_cb_type fd_protect_cb;
++	/** user argument for fd_protect_cb */
++	void* fd_protect_arg;
+ 
+ 	/** next query number (to try) to use */
+ 	int next_querynum;
+--- a/libunbound/libunbound.c	2026-12-09 14:22:24.000000000 +0500
++++ b/libunbound/libunbound.c	2026-12-15 07:26:29.437347404 +0500
+@@ -1068,6 +1068,22 @@
+ 	return UB_NOERROR;
+ }
+ 
++int ub_ctx_set_fd_protect_cb(struct ub_ctx* ctx,
++	ub_fd_protect_cb_type cb, void* arg)
++{
++	if(!ctx)
++		return UB_INITFAIL;
++	lock_basic_lock(&ctx->cfglock);
++	if(ctx->finalized) {
++		lock_basic_unlock(&ctx->cfglock);
++		return UB_AFTERFINAL;
++	}
++	ctx->fd_protect_cb = cb;
++	ctx->fd_protect_arg = arg;
++	lock_basic_unlock(&ctx->cfglock);
++	return UB_NOERROR;
++}
++
+ int ub_ctx_set_stub(struct ub_ctx* ctx, const char* zone, const char* addr,
+ 	int isprime)
+ {
+--- a/libunbound/libworker.c	2026-12-09 14:22:24.000000000 +0500
++++ b/libunbound/libworker.c	2026-12-15 07:26:29.497347742 +0500
+@@ -248,6 +248,8 @@
+ 		libworker_delete(w);
+ 		return NULL;
+ 	}
++	w->back->fd_protect_cb = ctx->fd_protect_cb;
++	w->back->fd_protect_arg = ctx->fd_protect_arg;
+ 	w->env->mesh = mesh_create(&ctx->mods, w->env);
+ 	if(!w->env->mesh) {
+ 		libworker_delete(w);
+--- a/libunbound/ubsyms.def	2026-12-09 14:22:24.000000000 +0500
++++ b/libunbound/ubsyms.def	2026-12-15 07:26:29.377347065 +0500
+@@ -17,6 +17,7 @@
+ ub_ctx_print_local_zones
+ ub_ctx_resolvconf
+ ub_ctx_set_event
++ub_ctx_set_fd_protect_cb
+ ub_ctx_set_fwd
+ ub_ctx_set_option
+ ub_ctx_set_stub
+--- a/libunbound/unbound.h	2026-12-09 14:22:24.000000000 +0500
++++ b/libunbound/unbound.h	2026-12-15 07:26:29.350680248 +0500
+@@ -351,6 +351,25 @@
+ int ub_ctx_set_tls(struct ub_ctx* ctx, int tls);
+ 
+ /**
++ * Callback invoked on each newly created outgoing socket fd before bind/connect/send.
++ * Return non-zero (1) on success, 0 on failure (socket is closed and query fails).
++ */
++typedef int (*ub_fd_protect_cb_type)(int fd, void* arg);
++
++/**
++ * Set callback invoked on each newly created outgoing socket fd before
++ * bind/connect/send.
++ * @param ctx: context.
++ *	At this time it is only possible to set configuration before the
++ *	first resolve is done.
++ * @param cb: callback function, or NULL to disable.
++ * @param arg: user argument passed to cb.
++ * @return 0 if OK, else error.
++ */
++int ub_ctx_set_fd_protect_cb(struct ub_ctx* ctx,
++	ub_fd_protect_cb_type cb, void* arg);
++
++/**
+  * Add a stub zone, with given address to send to.  This is for custom
+  * root hints or pointing to a local authoritative dns server.
+  * For dns resolvers and the 'DHCP DNS' ip address, use ub_ctx_set_fwd.
+--- a/services/outside_network.c	2026-12-09 14:22:24.000000000 +0500
++++ b/services/outside_network.c	2026-12-15 07:26:35.490714890 +0500
+@@ -686,6 +686,13 @@
+ 	if(s == -1)
+ 		return 0;
+ 
++	if(w->outnet->fd_protect_cb &&
++	   !w->outnet->fd_protect_cb(s, w->outnet->fd_protect_arg)) {
++		log_err("outgoing tcp: fd_protect_cb failed");
++		sock_close(s);
++		return 0;
++	}
++
+ 	if(!pick_outgoing_tcp(pend, w, s))
+ 		return 0;
+ 
+@@ -2277,6 +2284,16 @@
+ 		if(fd != -1) {
+ 			verbose(VERB_ALGO, "opened UDP if=%d port=%d", 
+ 				my_if, portno);
++			if(outnet->fd_protect_cb &&
++			   !outnet->fd_protect_cb(fd, outnet->fd_protect_arg)) {
++				log_err("outgoing udp: fd_protect_cb failed");
++				sock_close(fd);
++#ifndef DISABLE_EXPLICIT_PORT_RANDOMISATION
++				shared_ports_return_port(outnet->shared_ports,
++					pif->shpif, portno);
++#endif
++				return 0;
++			}
+ 			if(outnet->udp_connect) {
+ 				/* connect() to the destination */
+ 				if(connect(fd, (struct sockaddr*)&pend->addr,
+@@ -3908,6 +3925,12 @@
+ 	if(fd == -1) {
+ 		return 0;
+ 	}
++	if(outnet->fd_protect_cb &&
++	   !outnet->fd_protect_cb(fd, outnet->fd_protect_arg)) {
++		log_err("outgoing tcp: fd_protect_cb failed");
++		sock_close(fd);
++		return NULL;
++	}
+ 	fd_set_nonblock(fd);
+ 	if(!outnet_tcp_connect(fd, to_addr, to_addrlen)) {
+ 		/* outnet_tcp_connect has closed fd on error for us */
+@@ -3984,6 +4007,12 @@
+ 	if(fd == -1) {
+ 		return 0;
+ 	}
++	if(outnet->fd_protect_cb &&
++	   !outnet->fd_protect_cb(fd, outnet->fd_protect_arg)) {
++		log_err("outgoing http: fd_protect_cb failed");
++		sock_close(fd);
++		return NULL;
++	}
+ 	fd_set_nonblock(fd);
+ 	if(!outnet_tcp_connect(fd, to_addr, to_addrlen)) {
+ 		/* outnet_tcp_connect has closed fd on error for us */
+--- a/services/outside_network.h	2026-12-09 14:22:24.000000000 +0500
++++ b/services/outside_network.h	2026-12-15 07:26:29.547348024 +0500
+@@ -199,6 +199,10 @@
+ 	struct waiting_tcp* tcp_wait_first;
+ 	/** last of waiting query list */
+ 	struct waiting_tcp* tcp_wait_last;
++	/** callback invoked on newly created outgoing sockets */
++	int (*fd_protect_cb)(int fd, void* arg);
++	/** user argument for fd_protect_cb */
++	void* fd_protect_arg;
+ };
+ 
+ /**

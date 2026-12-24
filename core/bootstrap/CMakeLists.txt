@@ -1,0 +1,8 @@
+set(_awg_bootstrap_srcs src/bootstrap.cpp)
+if(AWG_ENABLE_RESOLVER)
+    list(APPEND _awg_bootstrap_srcs src/dot_bootstrap.cpp src/tunnel_bridge.cpp)
+endif()
+add_library(awg_bootstrap STATIC ${_awg_bootstrap_srcs})
+awg_apply_core_flags(awg_bootstrap)
+target_include_directories(awg_bootstrap PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(awg_bootstrap PUBLIC awg_ports PRIVATE awg_resolver $<$<BOOL:${AWG_ENABLE_RESOLVER}>:awg::ssl awg::crypto awg::event_core>)

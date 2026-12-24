@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "ticket": "M2-003",
+  "ref": "nm-amneziawg@a8c6710:src/core/amnezia_codec.cpp",
+  "cases": [
+    {
+      "id": "qcompress_empty_and_sample",
+      "payload": "{\"description\":\"Test\",\"hostName\":\"198.51.100.10\"}",
+      "expect_ok": true
+    },
+    {
+      "id": "vpn_uri_v2_magic_000000ff",
+      "v2_header": true,
+      "magic_hex": "000000ff",
+      "expect_ok": true
+    },
+    {
+      "id": "vpn_uri_v1_255_byte_disambiguation",
+      "payload_len": 255,
+      "v2_header": false,
+      "expect_ok": true
+    },
+    {
+      "id": "zip_bomb_4mib_cap_reject",
+      "max_output_bytes": 4194304,
+      "expect_ok": false
+    },
+    {
+      "id": "dns_placeholder_ini_injection_reject",
+      "dns1": "1.1.1.1\nMTU = 9000",
+      "expect_ok": false
+    },
+    {
+      "id": "backup_default_server_index_extract",
+      "default_server_index": 1,
+      "expect_ok": true
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "default_dot_sni": [["1.0.0.1", "cloudflare-dns.com"], ["1.1.1.1", "cloudflare-dns.com"], ["149.112.112.112", "dns.quad9.net"], ["2606:4700:4700::1001", "cloudflare-dns.com"], ["2606:4700:4700::1111", "cloudflare-dns.com"], ["2620:fe::9", "dns.quad9.net"], ["2620:fe::fe", "dns.quad9.net"], ["8.8.4.4", "dns.google"], ["8.8.8.8", "dns.google"], ["9.9.9.9", "dns.quad9.net"]],
+  "server_cases": [
+    {"id": "empty_with_defaults", "raw": "", "include_defaults": true, "expected": ["1.1.1.1", "9.9.9.9"]},
+    {"id": "empty_no_defaults", "raw": "", "include_defaults": false, "expected": []},
+    {"id": "prepend_custom_dedup", "raw": "8.8.8.8@853#dns.google, [2606:4700:4700::1111] 1.1.1.1", "include_defaults": true, "expected": ["8.8.8.8", "2606:4700:4700::1111", "1.1.1.1", "9.9.9.9"]},
+    {"id": "filter_bad_ips", "raw": "0.0.0.0 127.0.0.1 169.254.1.1 224.0.0.1 255.255.255.255 ::1 fe80::1 ff02::1 bad 94.140.14.14", "include_defaults": true, "expected": ["94.140.14.14", "1.1.1.1", "9.9.9.9"]},
+    {"id": "rfc1918_and_ula_no_def", "raw": "10.8.0.1 fd00::1", "include_defaults": false, "expected": ["10.8.0.1", "fd00::1"]}
+  ],
+  "response_cases": [
+    {"id": "valid_a_dedup", "hex": "1234818000010002000000000376706e076578616d706c6503636f6d0000010001c00c00010001000000780004c633640ac00c00010001000000780004c633640a", "txid": 4660, "qtype": 1, "host": "VPN.Example.COM.", "ips": ["198.51.100.10"], "definitive": true},
+    {"id": "valid_aaaa", "hex": "2345818000010001000000000376706e076578616d706c6503636f6d00001c0001c00c001c00010000003c001020010db8000000000000000000000001", "txid": 9029, "qtype": 28, "host": "vpn.example.com", "ips": ["2001:db8::1"], "definitive": true},
+    {"id": "multi_rr_cname_a", "hex": "3456818000010002000000000376706e076578616d706c6503636f6d0000010001c00c000500010000003c0002c00cc00c000100010000003c0004cb007105", "txid": 13398, "qtype": 1, "host": "vpn.example.com", "ips": ["203.0.113.5"], "definitive": true},
+    {"id": "nxdomain_definitive", "hex": "4567818300010000000000000376706e076578616d706c6503636f6d0000010001", "txid": 17767, "qtype": 1, "host": "vpn.example.com", "ips": [], "definitive": true},
+    {"id": "wrong_txid", "hex": "1234818000010002000000000376706e076578616d706c6503636f6d0000010001c00c00010001000000780004c633640ac00c00010001000000780004c633640a", "txid": 39321, "qtype": 1, "host": "vpn.example.com", "ips": [], "definitive": false},
+    {"id": "wrong_host", "hex": "1234818000010002000000000376706e076578616d706c6503636f6d0000010001c00c00010001000000780004c633640ac00c00010001000000780004c633640a", "txid": 4660, "qtype": 1, "host": "other.example.com", "ips": [], "definitive": false},
+    {"id": "tc_bit_set", "hex": "1234838000010000000000000376706e076578616d706c6503636f6d0000010001", "txid": 4660, "qtype": 1, "host": "vpn.example.com", "ips": [], "definitive": false},
+    {"id": "short_pkt", "hex": "12348180", "txid": 4660, "qtype": 1, "host": "", "ips": [], "definitive": false},
+    {"id": "pointer_loop", "hex": "567881800001000000000000c00ec010c012c014c016c018c01ac01cc01ec020c022c024c026c028c02ac02cc02ec03000000000", "txid": 22136, "qtype": 1, "host": "", "ips": [], "definitive": false},
+    {"id": "truncated_rr_definitive", "hex": "6789818000010001000000000376706e076578616d706c6503636f6d0000010001c00c0001", "txid": 26505, "qtype": 1, "host": "vpn.example.com", "ips": [], "definitive": true}
+  ]
+}

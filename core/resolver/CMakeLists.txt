@@ -1,0 +1,13 @@
+set(_awg_resolver_srcs src/resolver.cpp src/learn.cpp src/forward.cpp src/split_dns.cpp src/doh_list.cpp src/guards.cpp)
+if(AWG_ENABLE_RESOLVER)
+    list(APPEND _awg_resolver_srcs src/unbound_opts.cpp src/event_loop.cpp src/unbound_ctx.cpp src/tls_pinning.cpp src/root_key.cpp)
+endif()
+
+add_library(awg_resolver STATIC ${_awg_resolver_srcs})
+awg_apply_core_flags(awg_resolver)
+target_include_directories(awg_resolver PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(awg_resolver PUBLIC awg_ports)
+if(AWG_ENABLE_RESOLVER)
+    target_compile_definitions(awg_resolver PRIVATE AWG_HAS_UNBOUND=1)
+    target_link_libraries(awg_resolver PRIVATE awg::unbound awg::event_core awg::ssl awg::crypto)
+endif()
