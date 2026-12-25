@@ -74,6 +74,14 @@ class GatewayConfigTest {
         val config = GatewayConfig.parse(json(endpoint = "http://gw.amnezia.org:80/"))
         assertEquals("http://gw.amnezia.org:80/", config.gatewayEndpoint)
         assertFalse(config.sandbox)
+        assertTrue(GatewayConfig.isBootstrapJson(json(endpoint = "http://gw.amnezia.org:80/")))
+        assertTrue(GatewayConfig.isBootstrapJson("\uFEFF" + json(endpoint = "http://gw.amnezia.org:80/")))
+        assertEquals("http://gw.amnezia.org:80/", GatewayConfig.parse("\uFEFF" + json(endpoint = "http://gw.amnezia.org:80/")).gatewayEndpoint)
+        assertFalse(GatewayConfig.isBootstrapJson("vpn://AAAA"))
+        assertFalse(GatewayConfig.isBootstrapJson("[Interface]\nPrivateKey = x\n"))
+        assertFalse(GatewayConfig.isBootstrapJson("{\"api_key\":\"k\",\"protocol\":\"awg\"}"))
+        assertFalse(GatewayConfig.isBootstrapJson("{\"containers\":[{}]}"))
+        assertFalse(GatewayConfig.isBootstrapJson("{not-json"))
     }
 
     @Test

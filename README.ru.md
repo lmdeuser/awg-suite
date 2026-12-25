@@ -123,6 +123,8 @@ python3 -B tools/vendor_manifest.py fetch --cache "$AWG_VENDOR_CACHE"
 GATE_STRICT=1 tools/gate.sh host
 
 # 3. Запустить Android unit-тесты, проверку нулевой телеметрии и собрать основной release APK под Android 13+ arm64-v8a (16 КБ страницы)
+#    (Опционально: передай -PAWG_GATEWAY_CONFIG=/path/to/gateway-config.json, чтобы вшить bootstrap шлюза на этапе сборки,
+#     либо импортируй gateway-config.json прямо через UI приложения.)
 gradle -p app :app:testDebugUnitTest :app:verifyZeroTelemetry :app:assembleRelease --console=plain
 
 # 4. (Опционально) Собрать отдельные release APK под Android 10+ (minSdk 29) для arm64-v8a или 32-битного armeabi-v7a

@@ -3,6 +3,18 @@ package dev.awg.suite.gateway
 import dev.awg.suite.AwgCoreBridge
 import java.io.Closeable
 
+class SocketProtector(
+    private val vpnProtect: (Int) -> Boolean,
+    private val isTunnelOrKillSwitchActive: () -> Boolean,
+) {
+    @Suppress("unused")
+    fun protect(fd: Int): Boolean {
+        if (fd < 0) return false
+        if (vpnProtect(fd)) return true
+        return !isTunnelOrKillSwitchActive()
+    }
+}
+
 class GatewayTransport private constructor(
     private val handle: Long,
     private val store: GatewayConfigStore?,

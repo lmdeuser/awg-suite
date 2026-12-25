@@ -25,7 +25,7 @@ class UiFlowCoordinator(
     private val main = Handler(Looper.getMainLooper())
     private val bgExec = Executors.newSingleThreadExecutor()
     private val importer by lazy { ProfileImporter(FilesDirIpc.fromFilesDir(activity.filesDir)) }
-    private val gwStore by lazy { GatewayConfigStore(FilesDirIpc.fromFilesDir(activity.filesDir)) }
+    private val gwStore by lazy { GatewayConfigStore.forContext(activity) }
 
     fun shutdown() { bgExec.shutdownNow() }
 
@@ -126,6 +126,7 @@ class UiFlowCoordinator(
     fun importFromPremiumQr(raw: String, onDone: () -> Unit): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) { toast(R.string.import_error_empty); return false }
+        if (GatewayConfig.isBootstrapJson(trimmed)) return importRawConfig(trimmed, onDone)
         if (isGatewaySubscriptionPayload(trimmed)) {
             val dispatch = onDispatchSubOp ?: run { toast(R.string.import_error_invalid); return false }
             dispatch("sub-import-key", Bundle().apply { putString("key", trimmed) }) { ok, _, _ ->
@@ -142,6 +143,16 @@ class UiFlowCoordinator(
     fun importRawConfig(raw: String, onDone: () -> Unit): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) { toast(R.string.import_error_empty); return false }
+        if (GatewayConfig.isBootstrapJson(trimmed)) {
+            val dispatch = onDispatchSubOp
+            if (dispatch == null) { toast(R.string.import_error_invalid); return false }
+            dispatch("sub-import-gateway", Bundle().apply { putString("gateway_json", trimmed) }) { ok, _, _ ->
+                if (!ok) { toast(R.string.import_error_invalid); return@dispatch }
+                toast(R.string.premium_mgr_gateway_ok)
+                if (hasSubscriptionKey()) dispatch("sub-refresh", Bundle()) { _, _, _ -> onDone() } else onDone()
+            }
+            return true
+        }
         if (isGatewaySubscriptionPayload(trimmed)) {
             val dispatch = onDispatchSubOp
             if (dispatch == null) { toast(R.string.import_error_invalid); return false }
@@ -175,7 +186,7 @@ class UiFlowCoordinator(
                 if (payload is String) importRawConfig(payload, onDone)
                 else if (payload is ByteArray) {
                     val decoded = runCatching { payload.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
-                    if (decoded != null && isGatewaySubscriptionPayload(decoded)) {
+                    if (decoded != null && (isGatewaySubscriptionPayload(decoded) || GatewayConfig.isBootstrapJson(decoded))) {
                         importRawConfig(decoded, onDone)
                     } else {
                         val id = "imp-${(System.currentTimeMillis() and 0xFFFFFFFL).toString(16)}"
@@ -350,8 +361,9 @@ class UiFlowCoordinator(
                 dispatchSubOp("sub-import-key", Bundle().apply { putString("key", raw) }) { ok, _, r -> callback(ok, r) }
             override fun onRefreshInfo(callback: (Boolean, PremiumSummary?, String) -> Unit) =
                 dispatchSubOp("sub-refresh", Bundle()) { ok, _, r ->
-                    if (!ok) callback(false, null, r)
-                    else callback(true, buildPremiumSummary(), "")
+                    val summary = buildPremiumSummary()
+                    if (!ok) callback(false, summary, r)
+                    else callback(true, summary, "")
                 }
             override fun onRenameSubscription(name: String, callback: (Boolean, String) -> Unit) {
                 uiStore.setSubscriptionName(name)
@@ -389,7 +401,7 @@ class UiFlowCoordinator(
                 onScanQr?.invoke { raw ->
                     val t = raw.trim()
                     when {
-                        isGatewaySubscriptionPayload(t) || looksLikeBareApiKeyToken(t) -> onResult(t)
+                        GatewayConfig.isBootstrapJson(t) || isGatewaySubscriptionPayload(t) || looksLikeBareApiKeyToken(t) -> onResult(t)
                         isValidWgOrSelfHostedPayload(t) -> importRawConfig(t) { onRefreshUi?.invoke() }
                         else -> toast(R.string.import_error_qr)
                     }

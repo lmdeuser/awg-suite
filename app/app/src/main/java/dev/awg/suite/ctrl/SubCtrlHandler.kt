@@ -11,7 +11,6 @@ import dev.awg.suite.AwgVpnService
 import dev.awg.suite.gateway.GatewayConfigStore
 import dev.awg.suite.gateway.subscription.*
 import dev.awg.suite.geo.*
-import dev.awg.suite.storage.FilesDirIpc
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -438,7 +437,7 @@ object SubCtrlHandler {
     private fun getOrInitAppState(context: Context, debuggable: Boolean): SubCtrlState {
         appState?.let { return it }
         val places = runCatching { context.assets.open("geo-places.json").bufferedReader().use { GeoPlaces.parseJson(it.readText()) } }.getOrDefault(emptyList())
-        val gwStore = GatewayConfigStore(FilesDirIpc.fromFilesDir(context.filesDir))
+        val gwStore = GatewayConfigStore.forContext(context)
         val uiStore = SubscriptionUiStore(
             SharedPrefsKeyValuePort(context),
             secureVpnKeyRead = { runCatching { gwStore.getSubscriptionVpnKey() }.getOrNull() },
@@ -458,8 +457,31 @@ object SubCtrlHandler {
     private fun effectiveGeoCfg(params: SubCtrlParams, state: SubCtrlState) = if (params.mode != null) state.baseGeoConfig.copy(mode = params.mode) else state.baseGeoConfig
     private fun stubClient() = SubscriptionClient(post = ::offlineStubPost, keyFactory = { X25519KeyPair("stub-private-key".encodeToByteArray(), "stubPubKey") })
     private fun notConfiguredJson(cmd: String, params: SubCtrlParams, geoCfg: FakeGpsConfig) = if (cmd == "sub-switch") jsonObj("ok" to false, "cmd" to cmd, "country" to params.country.trim().uppercase(Locale.ROOT), "geo_place_id" to "", "geo_applied" to false, "consistency_mode" to geoCfg.mode.name.lowercase(Locale.ROOT), "consistency_ok" to false, "reason" to "gateway_not_configured", "error" to "gateway_not_configured") else jsonObj("ok" to false, "cmd" to cmd, "error" to "gateway_not_configured")
-    private fun boolExtra(i: Intent, k: String, d: Boolean) = if (i.hasExtra(k)) (i.getStringExtra(k)?.lowercase(Locale.ROOT)?.let { it == "true" || it == "1" } ?: i.getBooleanExtra(k, d)) else d
-    private fun doubleExtra(i: Intent, k: String): Double? = if (!i.hasExtra(k)) null else i.getStringExtra(k)?.toDoubleOrNull() ?: i.getDoubleExtra(k, Double.NaN).takeIf { it.isFinite() } ?: i.getFloatExtra(k, Float.NaN).toDouble().takeIf { it.isFinite() }
+    @Suppress("DEPRECATION")
+    private fun boolExtra(i: Intent, k: String, d: Boolean): Boolean {
+        val raw = i.extras?.get(k) ?: return d
+        return when (raw) {
+            is Boolean -> raw
+            is Number -> raw.toLong() != 0L
+            is String -> when (raw.trim().lowercase(Locale.ROOT)) {
+                "true", "1" -> true
+                "false", "0" -> false
+                else -> d
+            }
+            else -> d
+        }
+    }
+    @Suppress("DEPRECATION")
+    private fun doubleExtra(i: Intent, k: String): Double? {
+        val raw = i.extras?.get(k) ?: return null
+        return when (raw) {
+            is Double -> raw.takeIf { it.isFinite() }
+            is Float -> raw.toDouble().takeIf { it.isFinite() }
+            is Number -> raw.toDouble().takeIf { it.isFinite() }
+            is String -> raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+            else -> null
+        }
+    }
 
     private class RawJson(val text: String)
     private fun rawJson(text: String) = RawJson(text)

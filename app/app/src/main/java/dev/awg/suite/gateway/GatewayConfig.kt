@@ -35,9 +35,15 @@ data class GatewayConfig(
             "proxy_storage_timeout_msecs", "proxy_health_timeout_msecs",
         )
 
+        fun isBootstrapJson(raw: String): Boolean {
+            val trimmed = raw.removePrefix("\uFEFF").trim()
+            return trimmed.startsWith("{") && runCatching { parse(trimmed) }.isSuccess
+        }
+
         fun parse(json: String): GatewayConfig {
-            require(json.toByteArray().size <= MAX_JSON_BYTES) { "Gateway config exceeds 64 KiB" }
-            val values = FlatJsonObject(json).parse()
+            val clean = json.removePrefix("\uFEFF")
+            require(clean.toByteArray().size <= MAX_JSON_BYTES) { "Gateway config exceeds 64 KiB" }
+            val values = FlatJsonObject(clean).parse()
             require(values.keys.all { it in FIELDS }) { "Unknown Gateway config field" }
             require(!( "sandbox" in values && "is_dev_environment" in values)) { "Ambiguous sandbox flag" }
             val sandbox = (values["sandbox"] ?: values["is_dev_environment"] ?: false) as? Boolean

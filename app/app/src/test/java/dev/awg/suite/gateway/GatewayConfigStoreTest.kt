@@ -120,4 +120,52 @@ class GatewayConfigStoreTest {
         assertNull(store.getSubscriptionVpnKey())
         assertFalse(file.exists())
     }
+
+    @Test
+    fun loadBootstrapFallsBackToBundledAssetAndAllowsLocalOverride() {
+        val bundled = GatewayConfigStore(
+            FilesDirIpc.fromFilesDir(tempFolder.root, ops),
+            cipher,
+            bundledBootstrap = { validJson("http://gw.amnezia.org:80/") },
+        )
+        assertEquals("http://gw.amnezia.org:80/", bundled.loadBootstrap()?.gatewayEndpoint)
+
+        val overrideCfg = bundled.importBootstrap(validJson("https://custom-gw.example.com"))
+        assertEquals("https://custom-gw.example.com", overrideCfg.gatewayEndpoint)
+        assertEquals("https://custom-gw.example.com", bundled.loadBootstrap()?.gatewayEndpoint)
+
+        val emptyBundled = GatewayConfigStore(
+            FilesDirIpc.fromFilesDir(tempFolder.newFolder("empty-bundled"), ops),
+            cipher,
+            bundledBootstrap = { "   " },
+        )
+        assertNull(emptyBundled.loadBootstrap())
+
+        val corruptLocalDir = tempFolder.newFolder("corrupt-local")
+        val corruptStore = GatewayConfigStore(
+            FilesDirIpc.fromFilesDir(corruptLocalDir, ops),
+            cipher,
+            bundledBootstrap = { "\uFEFF" + validJson("http://gw.amnezia.org:80/") },
+        )
+        FilesDirIpc.fromFilesDir(corruptLocalDir, ops).writeText("gateway-config.json", "{corrupt")
+        assertEquals("http://gw.amnezia.org:80/", corruptStore.loadBootstrap()?.gatewayEndpoint)
+    }
+
+    @Test
+    fun socketProtectorAllowsIdleWithoutVpnConsentAndFailsClosedWhenTunnelActive() {
+        var tunActive = false
+        var osProtectResult = false
+        val protector = SocketProtector(
+            vpnProtect = { osProtectResult },
+            isTunnelOrKillSwitchActive = { tunActive },
+        )
+        assertFalse(protector.protect(-1))
+        assertTrue(protector.protect(42))
+
+        tunActive = true
+        assertFalse(protector.protect(42))
+
+        osProtectResult = true
+        assertTrue(protector.protect(42))
+    }
 }

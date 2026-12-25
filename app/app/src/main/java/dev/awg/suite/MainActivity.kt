@@ -406,7 +406,7 @@ class MainActivity : Activity() {
         when {
             cb != null -> cb(raw)
             target == "premium" -> {
-                if (flow.isGatewaySubscriptionPayload(raw) || flow.isValidWgOrSelfHostedPayload(raw)) flow.importFromPremiumQr(raw) { renderLive() }
+                if (dev.awg.suite.gateway.GatewayConfig.isBootstrapJson(raw) || flow.isGatewaySubscriptionPayload(raw) || flow.isValidWgOrSelfHostedPayload(raw)) flow.importFromPremiumQr(raw) { renderLive() }
                 else if (flow.looksLikeBareApiKeyToken(raw)) settingsView.openPremiumSheet(raw.trim())
                 else showBanner(getString(R.string.import_error_qr), true)
             }

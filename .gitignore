@@ -68,6 +68,8 @@ secrets/
 *.key
 !app/app/src/main/assets/root.key
 *-gateway.json
+gateway-bootstrap.json
+gateway-config.json
 
 # --- Local machine configuration --------------------------------------------
 local.properties

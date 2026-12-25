@@ -123,6 +123,8 @@ python3 -B tools/vendor_manifest.py fetch --cache "$AWG_VENDOR_CACHE"
 GATE_STRICT=1 tools/gate.sh host
 
 # 3. Run Android unit tests, zero-telemetry check, and build the primary Android 13+ arm64-v8a release APK (16 KB page aligned)
+#    (Optional: pass -PAWG_GATEWAY_CONFIG=/path/to/gateway-config.json to bundle a gateway bootstrap asset at build time,
+#     or import gateway-config.json directly in the app UI.)
 gradle -p app :app:testDebugUnitTest :app:verifyZeroTelemetry :app:assembleRelease --console=plain
 
 # 4. (Optional) Build separate Android 10+ (minSdk 29) APKs for arm64-v8a or 32-bit armeabi-v7a

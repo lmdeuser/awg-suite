@@ -16,7 +16,6 @@ import dev.awg.suite.gateway.GatewaySecretKind
 import dev.awg.suite.gateway.GatewayConfigSelfTest
 import dev.awg.suite.gateway.subscription.SubscriptionSelfTest
 import dev.awg.suite.profile.ProfileSelfTest
-import dev.awg.suite.storage.FilesDirIpc
 import dev.awg.suite.ui.AuditContext
 import dev.awg.suite.ui.NetworkAuditSuite
 import dev.awg.suite.ui.RoutesStore
@@ -277,7 +276,7 @@ class AwgCtrlReceiver : BroadcastReceiver() {
         val uiStore = SubCtrlHandler.sharedUiStore(ctx)
         val activeCode = snap.activeCountryCode.ifBlank { uiStore.activeCountryCode().orEmpty() }
         val statusObj = SettingsStore.parseObjectSafe(runCatching { SubCtrlHandler.handle(ctx, "sub-status") }.getOrDefault("{}"))
-        val gwStore = GatewayConfigStore(FilesDirIpc.fromFilesDir(ctx.filesDir))
+        val gwStore = GatewayConfigStore.forContext(ctx)
         val epHost = runCatching {
             if (!gwStore.hasSecret(GatewaySecretKind.CACHED_CONFIG)) "" else {
                 val b = gwStore.getSecret(GatewaySecretKind.CACHED_CONFIG) ?: return@runCatching ""

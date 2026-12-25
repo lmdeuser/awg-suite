@@ -1,4 +1,12 @@
+import groovy.json.JsonSlurper
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 import java.io.File
+import java.security.MessageDigest
 
 plugins {
     id("com.android.application")
@@ -26,6 +34,30 @@ val awgRootSuffix = when {
 }
 val asanJniLibsDir = layout.buildDirectory.dir("generated/asanJniLibs")
 val asanResDir = layout.buildDirectory.dir("generated/asanResources")
+val awgGatewayConfigPath = (findProperty("AWG_GATEWAY_CONFIG")?.toString() ?: System.getenv("AWG_GATEWAY_CONFIG") ?: "").trim()
+
+abstract class PrepareGatewayBootstrapAssetTask : DefaultTask() {
+    @get:Input
+    abstract val sourcePath: Property<String>
+
+    @get:Input
+    abstract val sourceSha256: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        val p = sourcePath.get()
+        if (p.isNotEmpty()) {
+            val clean = File(p).readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
+            out.resolve("gateway-bootstrap.json").writeText(clean, Charsets.UTF_8)
+        }
+    }
+}
 
 android {
     namespace = "dev.awg.suite"
@@ -38,7 +70,7 @@ android {
         minSdk = awgMinSdk
         targetSdk = 35
         versionCode = appVersionCode
-        versionName = "0.2.3$awgVersionSuffix"
+        versionName = "0.2.4$awgVersionSuffix"
         ndk {
             abiFilters += awgAbis
         }
@@ -119,9 +151,38 @@ android {
     }
 }
 
+val resolvedGatewayConfigFile: File? = if (awgGatewayConfigPath.isNotEmpty()) {
+    val raw = File(awgGatewayConfigPath)
+    if (raw.isAbsolute) raw else rootDir.parentFile.resolve(awgGatewayConfigPath)
+} else null
+
+val resolvedGatewayConfigHash: String = if (resolvedGatewayConfigFile != null) {
+    check(resolvedGatewayConfigFile.isFile) { "AWG_GATEWAY_CONFIG file not found: ${resolvedGatewayConfigFile.path}" }
+    val bytes = resolvedGatewayConfigFile.readBytes()
+    check(bytes.size <= 65536) { "AWG_GATEWAY_CONFIG exceeds 64 KiB: ${bytes.size}" }
+    val clean = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+    val parsed = JsonSlurper().parseText(clean) as? Map<*, *>
+        ?: error("AWG_GATEWAY_CONFIG must be a JSON object")
+    val ep = (parsed["gateway_endpoint"] as? String).orEmpty().trim()
+    val pem = (parsed["public_key_pem"] as? String).orEmpty().trim()
+    check(ep.startsWith("http://") || ep.startsWith("https://")) { "AWG_GATEWAY_CONFIG has invalid gateway_endpoint" }
+    check(pem.startsWith("-----BEGIN PUBLIC KEY-----") && pem.endsWith("-----END PUBLIC KEY-----")) {
+        "AWG_GATEWAY_CONFIG has invalid public_key_pem"
+    }
+    MessageDigest.getInstance("SHA-256").digest(clean.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+} else ""
+
 androidComponents {
     beforeVariants(selector().withBuildType("hwasan")) {
         it.enable = "arm64-v8a" in awgAbis
+    }
+    onVariants { variant ->
+        val capName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val genTask = tasks.register<PrepareGatewayBootstrapAssetTask>("prepare${capName}GatewayBootstrapAsset") {
+            sourcePath.set(resolvedGatewayConfigFile?.absolutePath ?: "")
+            sourceSha256.set(resolvedGatewayConfigHash)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(genTask, PrepareGatewayBootstrapAssetTask::outputDir)
     }
 }
 

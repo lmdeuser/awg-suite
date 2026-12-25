@@ -103,7 +103,7 @@ object PremiumKeySheet {
                                 copyOutBtn.text = ctx.getString(copyRes); qrOutBtn.visibility = if (showQr) View.VISIBLE else View.GONE
                                 outBox.visibility = View.VISIBLE; onPayload(msg)
                             }
-                            if (refreshAfter) actions.onRefreshInfo { rOk, next, _ -> if (rOk && next != null) main.post { if (dlg.isShowing) { renderSummary(next); onUpdated(next) } } }
+                            if (refreshAfter) actions.onRefreshInfo { rOk, next, _ -> if (next != null && (rOk || !next.hasKey)) main.post { if (dlg.isShowing) { renderSummary(next); onUpdated(next) } } }
                         } else {
                             statusTv.setTextColor(AmoledTheme.RED_ERROR)
                             statusTv.text = ctx.getString(R.string.premium_mgr_action_failed, msg.ifBlank { "error" })

@@ -31,6 +31,7 @@ import dev.awg.suite.gateway.GatewayConfig
 import dev.awg.suite.gateway.GatewayConfigStore
 import dev.awg.suite.gateway.GatewaySecretKind
 import dev.awg.suite.gateway.GatewayTransport
+import dev.awg.suite.gateway.SocketProtector
 import dev.awg.suite.gateway.subscription.ServerItem
 import dev.awg.suite.gateway.subscription.SubscriptionAuth
 import dev.awg.suite.gateway.subscription.SubscriptionClient
@@ -61,7 +62,12 @@ class AwgVpnService : VpnService() {
     @Volatile private var tunFd: Closeable? = null
     @Volatile private var nativeTunnelActive: Boolean = false
     @Volatile private var killSwitchTunnel: Boolean = false
+    @Volatile private var tunnelEstablishing: Boolean = false
     @Volatile private var destroyed: Boolean = false
+    private val socketProtector = SocketProtector(
+        vpnProtect = { fd -> super.protect(fd) },
+        isTunnelOrKillSwitchActive = { tunFd != null || nativeTunnelActive || killSwitchTunnel || tunnelEstablishing },
+    )
     private val uiSvcExec = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val statsExec = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val subOpExec = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -386,7 +392,7 @@ class AwgVpnService : VpnService() {
                     }.getOrElse { failTunnelStart("tunnel_start_exception") }
                     if (started) {
                         if (myId == null && raw.isNotEmpty()) {
-                            runCatching { GatewayConfigStore(FilesDirIpc.fromFilesDir(filesDir)).putSecret(GatewaySecretKind.CACHED_CONFIG, raw.toByteArray(Charsets.UTF_8)) }
+                            runCatching { GatewayConfigStore.forContext(this).putSecret(GatewaySecretKind.CACHED_CONFIG, raw.toByteArray(Charsets.UTF_8)) }
                         }
                     } else if (uapi != null) {
                         val reason = VpnUiState.snapshot().errorReason.ifBlank { "switch_failed" }
@@ -552,7 +558,7 @@ class AwgVpnService : VpnService() {
             }
             converted
         } else {
-            val gwStore = GatewayConfigStore(FilesDirIpc.fromFilesDir(filesDir))
+            val gwStore = GatewayConfigStore.forContext(this)
             val (raw, hasApiKey, readGen) = synchronized(tunnelLock) {
                 Triple(explicitUapi ?: readCachedConfig(), gwStore.hasSecret(GatewaySecretKind.API_KEY), connectGen.get())
             }
@@ -689,7 +695,7 @@ class AwgVpnService : VpnService() {
         val cm = getSystemService(ConnectivityManager::class.java)
         val (physNet, netHandle) = resolvePhysicalNetwork(cm)
         val rootKeyBytes = assets.open("root.key").use { it.readBytes() }
-        val rc = ResolverRuntime.start(filesDir, rootKeyBytes, tlsBundle, disableIpv6, compactCache, netHandle, protector = this)
+        val rc = ResolverRuntime.start(filesDir, rootKeyBytes, tlsBundle, disableIpv6, compactCache, netHandle, protector = socketProtector)
         if (rc != 0) {
             Log.e(TAG, "resolver_start failed rc=$rc net_handle=$netHandle")
             return@synchronized false
@@ -739,7 +745,7 @@ class AwgVpnService : VpnService() {
     }
 
     private fun readCachedConfig(): String {
-        val gwStore = GatewayConfigStore(FilesDirIpc.fromFilesDir(filesDir))
+        val gwStore = GatewayConfigStore.forContext(this)
         val bytes = runCatching { gwStore.getSecret(GatewaySecretKind.CACHED_CONFIG) }.getOrNull() ?: return ""
         return try { bytes.toString(Charsets.UTF_8) } finally { bytes.fill(0) }
     }
@@ -891,7 +897,9 @@ class AwgVpnService : VpnService() {
         val rootKeyBytes = assets.open("root.key").use { it.readBytes() }
         if (prepare(this) != null) return@synchronized failTunnelStart("vpn_prepare_required")
         if (!privateDnsAllowsTunnel()) return@synchronized failTunnelStart("private_dns_required")
-        val rrc = ResolverRuntime.start(filesDir, rootKeyBytes, tlsBundle, disableIpv6, compactCache, netHandle, protector = this)
+        tunnelEstablishing = true
+        try {
+        val rrc = ResolverRuntime.start(filesDir, rootKeyBytes, tlsBundle, disableIpv6, compactCache, netHandle, protector = socketProtector)
         if (rrc != 0) {
             Log.e(TAG, "tunnel_start resolver failed rc=$rrc")
             return@synchronized failTunnelStart("resolver_failed_$rrc")
@@ -972,6 +980,9 @@ class AwgVpnService : VpnService() {
         startStatsTicker(if (expectedGen != -1) expectedGen else connectGen.get())
         Log.i(TAG, "tunnel_start rc=$trc net_handle=$netHandle mode=$splitMode")
         return@synchronized true
+        } finally {
+            tunnelEstablishing = false
+        }
     }
 
     private fun stopTunnelSession(startId: Int): Int {
@@ -1083,14 +1094,14 @@ class AwgVpnService : VpnService() {
             if (destroyed) throw IllegalStateException("service_destroyed")
             val existing = subRuntime
             if (existing != null && subRuntimeKey == key) {
-                AwgCoreBridge.nativeSetProtectCallback(this)
+                AwgCoreBridge.nativeSetProtectCallback(socketProtector)
                 AwgCoreBridge.nativeOnNetworkChanged(netHandle)
                 return existing
             }
             runCatching { existing?.close() }
             subRuntime = null
             subRuntimeKey = ""
-            val transport = GatewayTransport.create(gwConfig, netHandle, this, gwStore)
+            val transport = GatewayTransport.create(gwConfig, netHandle, socketProtector, gwStore)
             val created = try {
                 val client = SubscriptionClient(
                     post = transport::post,
@@ -1151,6 +1162,15 @@ class AwgVpnService : VpnService() {
         }
     }
 
+    private fun importGatewayBootstrap(gwStore: GatewayConfigStore, rawJson: String): GatewayOpOutcome {
+        val clean = rawJson.removePrefix("\uFEFF").trim()
+        val cfg = gwStore.importBootstrap(clean)
+        synchronized(subLock) { runCatching { subRuntime?.close() }; subRuntime = null; subRuntimeKey = "" }
+        gwStore.deleteSecret(GatewaySecretKind.PROXY_STATE)
+        val json = "{\"ok\":true,\"cmd\":\"sub-import-gateway\",\"gateway_endpoint\":\"${escJson(cfg.gatewayEndpoint)}\"}"
+        return GatewayOpOutcome(true, json)
+    }
+
     private fun runSubKeyOp(
         intent: Intent,
         cmd: String,
@@ -1160,9 +1180,15 @@ class AwgVpnService : VpnService() {
         apiKey: String,
         extraBundle: Bundle,
     ): GatewayOpOutcome? {
+        if (cmd == "sub-import-gateway") {
+            val rawJson = (intent.getStringExtra("gateway_json") ?: intent.getStringExtra("key")).orEmpty().trim()
+            if (rawJson.isBlank()) return GatewayOpOutcome(false, SubCtrlHandler.errorJson(cmd, "missing_gateway_config"), errorReason = "missing_gateway_config")
+            return importGatewayBootstrap(gwStore, rawJson)
+        }
         if (cmd == "sub-import-key") {
             val rawKey = intent.getStringExtra("key").orEmpty()
             if (rawKey.isBlank()) return GatewayOpOutcome(false, SubCtrlHandler.errorJson(cmd, "missing_key"), errorReason = "missing_key")
+            if (GatewayConfig.isBootstrapJson(rawKey)) return importGatewayBootstrap(gwStore, rawKey)
             val offlineClient = SubscriptionClient(
                 auth = SubscriptionAuth(userCountryCode = uiStore.userCountryCode(), serviceType = uiStore.serviceType()),
                 decodeVpnUri = { u -> AwgCoreBridge.nativeDecodeVpnUri(u) },
@@ -1226,7 +1252,7 @@ class AwgVpnService : VpnService() {
         subOpExec.execute {
             val extraBundle = Bundle()
             val outcome = try {
-                val gwStore = GatewayConfigStore(FilesDirIpc.fromFilesDir(filesDir))
+                val gwStore = GatewayConfigStore.forContext(this)
                 val uiStore = SubCtrlHandler.sharedUiStore(this)
                 val apiKeyBytes = runCatching { gwStore.getSecret(GatewaySecretKind.API_KEY) }.getOrNull()
                 val apiKey = try { apiKeyBytes?.toString(Charsets.UTF_8).orEmpty() } finally { apiKeyBytes?.fill(0) }
