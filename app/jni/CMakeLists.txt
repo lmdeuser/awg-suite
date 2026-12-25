@@ -40,8 +40,19 @@ else()
     set(AWG_GOPATH "${_awg_scratch}/awg-suite-gopath")
 endif()
 
-set(AWG_CGO_CC "${ANDROID_TOOLCHAIN_ROOT}/bin/aarch64-linux-android${ANDROID_PLATFORM_LEVEL}-clang")
-set(AWG_CGO_CXX "${ANDROID_TOOLCHAIN_ROOT}/bin/aarch64-linux-android${ANDROID_PLATFORM_LEVEL}-clang++")
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+    set(AWG_CGO_TRIPLE "armv7a-linux-androideabi")
+    set(AWG_GOARCH "arm")
+    set(AWG_GOARM_ENV "GOARM=7")
+    set(AWG_PAGE_LDFLAG "")
+else()
+    set(AWG_CGO_TRIPLE "aarch64-linux-android")
+    set(AWG_GOARCH "arm64")
+    set(AWG_GOARM_ENV "GOARM=")
+    set(AWG_PAGE_LDFLAG "-Wl,-z,max-page-size=16384")
+endif()
+set(AWG_CGO_CC "${ANDROID_TOOLCHAIN_ROOT}/bin/${AWG_CGO_TRIPLE}${ANDROID_PLATFORM_LEVEL}-clang")
+set(AWG_CGO_CXX "${ANDROID_TOOLCHAIN_ROOT}/bin/${AWG_CGO_TRIPLE}${ANDROID_PLATFORM_LEVEL}-clang++")
 if(NOT EXISTS "${AWG_CGO_CC}" OR NOT EXISTS "${AWG_CGO_CXX}")
     message(FATAL_ERROR "Missing NDK cgo compiler: ${AWG_CGO_CC}")
 endif()
@@ -52,9 +63,10 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E env
         "CGO_ENABLED=1"
         "GOOS=android"
-        "GOARCH=arm64"
+        "GOARCH=${AWG_GOARCH}"
+        "${AWG_GOARM_ENV}"
         "CC=${AWG_CGO_CC}"
-        "CGO_LDFLAGS=-Wl,-z,max-page-size=16384"
+        "CGO_LDFLAGS=${AWG_PAGE_LDFLAG}"
         "GOTMPDIR=${AWG_GOTMPDIR}"
         "TMPDIR=${AWG_GOTMPDIR}"
         "GOCACHE=${AWG_GOCACHE}"
@@ -66,7 +78,7 @@ add_custom_command(
         "${AWG_GO_BIN}" build -buildmode=c-shared -trimpath -o "${AWG_GO_HDR_SO}" .
     DEPENDS "${AWG_GO_DIR}/go.mod" ${AWG_GO_SOURCES}
     WORKING_DIRECTORY "${AWG_GO_DIR}"
-    COMMENT "Generating Go c-shared header libawgbridge.h (android/arm64)"
+    COMMENT "Generating Go c-shared header libawgbridge.h (android/${AWG_GOARCH})"
     VERBATIM
 )
 add_custom_target(awgbridge_gen DEPENDS "${AWG_GO_HDR_SO}" "${AWG_GO_HEADER}")
@@ -106,14 +118,15 @@ endif()
 
 add_dependencies(awgcore awg_service awg_filter awg_feed awg_horizon awg_policy awg_gateway awg_resolver)
 set_property(TARGET awgcore APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:awg_service>" "$<TARGET_FILE:awg_filter>" "$<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION>" "$<TARGET_FILE:awg_feed>" "$<TARGET_FILE:awg_horizon>" "$<TARGET_FILE:awg_policy>" "$<TARGET_FILE:awg_gateway>" "$<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION>")
-set(AWG_EXTLDFLAGS "${AWG_SAN_FLAG} -static-libstdc++ -Wl,--whole-archive $<TARGET_FILE:awgcore_jni> -Wl,--no-whole-archive $<TARGET_FILE:awg_service> $<TARGET_FILE:awg_filter> $<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION> $<TARGET_FILE:awg_feed> $<TARGET_FILE:awg_horizon> $<TARGET_FILE:awg_policy> $<TARGET_FILE:awg_gateway> $<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION> $<TARGET_FILE:awg_awg> $<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION> -lz -lm $<TARGET_FILE:awg_netstack> $<TARGET_FILE:awg_net> $<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION> ${AWG_RESOLVER_EXTLIBS} ${ANDROID_LOG_LIB} ${ANDROID_SYS_LIB} -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now -Wl,-z,max-page-size=16384")
+set(AWG_EXTLDFLAGS "${AWG_SAN_FLAG} -static-libstdc++ -Wl,--whole-archive $<TARGET_FILE:awgcore_jni> -Wl,--no-whole-archive $<TARGET_FILE:awg_service> $<TARGET_FILE:awg_filter> $<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION> $<TARGET_FILE:awg_feed> $<TARGET_FILE:awg_horizon> $<TARGET_FILE:awg_policy> $<TARGET_FILE:awg_gateway> $<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION> $<TARGET_FILE:awg_awg> $<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION> -lz -lm $<TARGET_FILE:awg_netstack> $<TARGET_FILE:awg_net> $<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION> ${AWG_RESOLVER_EXTLIBS} ${ANDROID_LOG_LIB} ${ANDROID_SYS_LIB} -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now ${AWG_PAGE_LDFLAG}")
 add_custom_command(
     TARGET awgcore POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${AWG_GOTMPDIR}" "${AWG_GOCACHE}" "${AWG_GOPATH}"
     COMMAND "${CMAKE_COMMAND}" -E env
         "CGO_ENABLED=1"
         "GOOS=android"
-        "GOARCH=arm64"
+        "GOARCH=${AWG_GOARCH}"
+        "${AWG_GOARM_ENV}"
         "CC=${AWG_CGO_CC}"
         "GOTMPDIR=${AWG_GOTMPDIR}"
         "TMPDIR=${AWG_GOTMPDIR}"
@@ -127,6 +140,6 @@ add_custom_command(
         "-ldflags=-extld=${AWG_CGO_CXX} -extldflags '${AWG_EXTLDFLAGS}'"
         -o "$<TARGET_FILE:awgcore>" .
     WORKING_DIRECTORY "${AWG_GO_DIR}"
-    COMMENT "Linking single libawgcore.so via GOOS=android c-shared"
+    COMMENT "Linking single libawgcore.so via GOOS=android c-shared (${AWG_GOARCH})"
     VERBATIM
 )

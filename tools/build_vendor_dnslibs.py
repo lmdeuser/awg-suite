@@ -177,8 +177,9 @@ def build_stage(stage: Path, key: str, target: str, tarballs: dict[str, Path], d
             ndk = next((Path(c).resolve() for c in (ndk_arg, os.environ.get("ANDROID_NDK_ROOT"), os.environ.get("ANDROID_NDK_HOME"), str(DEFAULT_NDK)) if c and Path(c).is_dir()), None)
             if ndk is None:
                 raise RuntimeError("Android NDK root not found")
+            cmake_abi = "armeabi-v7a" if target == "android-armv7" else "arm64-v8a"
             cflags = f"-O2 -fPIC -ffunction-sections -fdata-sections -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 {pm} {extra_cflags}".strip()
-            tc = [f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build/cmake/android.toolchain.cmake'}", "-DANDROID_ABI=arm64-v8a", f"-DANDROID_PLATFORM=android-{api}", "-DANDROID_STL=c++_static", f"-DCMAKE_C_FLAGS={cflags}", f"-DCMAKE_CXX_FLAGS={cflags}"]
+            tc = [f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build/cmake/android.toolchain.cmake'}", f"-DANDROID_ABI={cmake_abi}", f"-DANDROID_PLATFORM=android-{api}", "-DANDROID_STL=c++_static", f"-DCMAKE_C_FLAGS={cflags}", f"-DCMAKE_CXX_FLAGS={cflags}"]
         pcre_bld = tmp / "bld-pcre2"
         run(["cmake", "-S", str(srcs["pcre2"]), "-B", str(pcre_bld), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_STATIC_LIBS=ON", "-DBUILD_SHARED_LIBS=OFF", "-DPCRE2_BUILD_PCRE2_8=ON", "-DPCRE2_BUILD_PCRE2_16=OFF", "-DPCRE2_BUILD_PCRE2_32=OFF", "-DPCRE2_BUILD_PCRE2GREP=OFF", "-DPCRE2_BUILD_TESTS=OFF", "-DPCRE2_SUPPORT_JIT=OFF", "-DPCRE2_SUPPORT_LIBZ=OFF", "-DPCRE2_SUPPORT_LIBBZ2=OFF", "-DPCRE2_SUPPORT_LIBREADLINE=OFF", "-DPCRE2_SUPPORT_LIBEDIT=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", f"-DCMAKE_INSTALL_PREFIX={ws}", "-DCMAKE_INSTALL_LIBDIR=lib", *tc], tmp, env)
         run(["cmake", "--build", str(pcre_bld), f"-j{jobs}"], tmp, env)
@@ -207,7 +208,7 @@ def build_stage(stage: Path, key: str, target: str, tarballs: dict[str, Path], d
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--target", choices=("host", "android-arm64"), required=True)
+    ap.add_argument("--target", choices=("host", "android-arm64", "android-armv7"), required=True)
     ap.add_argument("--vendor-cache", type=Path, default=Path(os.environ.get("AWG_VENDOR_CACHE", vm.DEFAULT_CACHE)))
     ap.add_argument("--stage-root", type=Path, default=DEFAULT_STAGE_ROOT)
     ap.add_argument("--stage-dir", type=Path, default=None)

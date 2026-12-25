@@ -4,6 +4,7 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationManager
 import android.location.provider.ProviderProperties
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,12 +22,17 @@ interface MockProviderPort {
     fun registerAll(): Boolean
     fun push(provider: String, sample: MockLocationSample): Boolean
     fun unregisterAll()
+    fun activeProviders(): List<String> = MockLocationOverlay.PROVIDERS
 }
 
 class AndroidMockProviderPort(private val context: Context) : MockProviderPort {
-    private val providers = listOf(
-        LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER
-    )
+    private val providers = if (Build.VERSION.SDK_INT >= 31) {
+        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER)
+    } else {
+        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+    }
+
+    override fun activeProviders(): List<String> = providers
 
     private fun lm(): LocationManager? = context.getSystemService(LocationManager::class.java)
 
@@ -37,15 +43,31 @@ class AndroidMockProviderPort(private val context: Context) : MockProviderPort {
             try { mgr.removeTestProvider(provider) } catch (_: RuntimeException) {}
             val isGps = provider == LocationManager.GPS_PROVIDER
             val isNet = provider == LocationManager.NETWORK_PROVIDER
-            val props = ProviderProperties.Builder()
-                .setHasNetworkRequirement(isNet).setHasSatelliteRequirement(isGps)
-                .setHasCellRequirement(isNet).setHasMonetaryCost(false)
-                .setHasAltitudeSupport(true).setHasSpeedSupport(true).setHasBearingSupport(true)
-                .setPowerUsage(if (isGps) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW)
-                .setAccuracy(if (isNet) ProviderProperties.ACCURACY_COARSE else ProviderProperties.ACCURACY_FINE)
-                .build()
             try {
-                mgr.addTestProvider(provider, props)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val props = ProviderProperties.Builder()
+                        .setHasNetworkRequirement(isNet).setHasSatelliteRequirement(isGps)
+                        .setHasCellRequirement(isNet).setHasMonetaryCost(false)
+                        .setHasAltitudeSupport(true).setHasSpeedSupport(true).setHasBearingSupport(true)
+                        .setPowerUsage(if (isGps) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW)
+                        .setAccuracy(if (isNet) ProviderProperties.ACCURACY_COARSE else ProviderProperties.ACCURACY_FINE)
+                        .build()
+                    mgr.addTestProvider(provider, props)
+                } else {
+                    @Suppress("DEPRECATION")
+                    mgr.addTestProvider(
+                        provider,
+                        isNet,
+                        isGps,
+                        isNet,
+                        false,
+                        true,
+                        true,
+                        true,
+                        if (isGps) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW,
+                        if (isNet) ProviderProperties.ACCURACY_COARSE else ProviderProperties.ACCURACY_FINE,
+                    )
+                }
                 mgr.setTestProviderEnabled(provider, true)
                 registered++
             } catch (_: RuntimeException) {
@@ -184,7 +206,7 @@ class MockLocationOverlay(
 
     private fun pushAll(sample: MockLocationSample): Boolean {
         var ok = true
-        for (provider in PROVIDERS) if (!port.push(provider, sample)) ok = false
+        for (provider in port.activeProviders()) if (!port.push(provider, sample)) ok = false
         return ok
     }
 

@@ -49,9 +49,9 @@ Captured on Android 15 (`arm64-v8a`) with no keys, IP addresses, or personal dat
 ## Quick Start
 
 ### System Requirements
-- **Android:** Android 13 or newer (`minSdk 33`, 64-bit `arm64-v8a` devices only).
-- **Memory & Storage:** 4 GB+ RAM (6 GB+ recommended), 300 MB+ free space.
-- **Root:** Not required (works on normal locked-bootloader phones).
+- **Android 13+ (primary build):** Android 13 or newer (`minSdk 33`, 64-bit `arm64-v8a` with 16 KB page alignment; 4 GB+ RAM recommended).
+- **Android 10-12 (separate builds):** dedicated Android 10+ APKs (`minSdk 29`) for 64-bit `arm64-v8a` and 32-bit `armeabi-v7a` devices (tuned for 2 GB RAM devices with automatic compact resolver cache and reduced 32-bit Go memory limit).
+- **Storage & Root:** 300 MB+ free space. Root is **not** required (works on normal locked-bootloader phones).
 
 ### Installation Steps
 1. **Download the APK** from the [Releases page](https://github.com/lmdeuser/awg-suite/releases/latest) (you can verify the file using the attached `SHA256SUMS.txt`).
@@ -122,8 +122,12 @@ python3 -B tools/vendor_manifest.py fetch --cache "$AWG_VENDOR_CACHE"
 # 2. Run static, layer, zero-telemetry, parity-vector (540 cases), and C++ ASan/UBSan host tests
 GATE_STRICT=1 tools/gate.sh host
 
-# 3. Run Android unit tests, zero-telemetry check, and build the arm64-v8a release APK
+# 3. Run Android unit tests, zero-telemetry check, and build the primary Android 13+ arm64-v8a release APK (16 KB page aligned)
 gradle -p app :app:testDebugUnitTest :app:verifyZeroTelemetry :app:assembleRelease --console=plain
+
+# 4. (Optional) Build separate Android 10+ (minSdk 29) APKs for arm64-v8a or 32-bit armeabi-v7a
+gradle -p app -PAWG_MIN_SDK=29 -PAWG_ABIS=arm64-v8a :app:assembleRelease --console=plain
+gradle -p app -PAWG_MIN_SDK=29 -PAWG_ABIS=armeabi-v7a :app:assembleRelease --console=plain
 ```
 
 </details>

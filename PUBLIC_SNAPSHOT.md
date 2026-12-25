@@ -1,7 +1,7 @@
 # Public snapshot notes
 
 This repository is a public read-only export of AWG Suite from private
-development revision `6295121945a0`. All functional code, tests, policy vectors,
+development revision `13b10e11ec9b`. All functional code, tests, policy vectors,
 and build inputs are identical to the private tree (zero behavioural
 redactions).
 

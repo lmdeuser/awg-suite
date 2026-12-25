@@ -45,6 +45,7 @@ function(awg_apply_core_flags target)
         target_compile_options(${target} PRIVATE
             -O2
             -fstack-protector-strong
+            -U_FORTIFY_SOURCE
             -D_FORTIFY_SOURCE=3
         )
         if(AWG_ANDROID_ASAN)
@@ -56,8 +57,10 @@ function(awg_apply_core_flags target)
             -Wl,--gc-sections
             -Wl,-z,relro
             -Wl,-z,now
-            -Wl,-z,max-page-size=16384
         )
+        if(NOT ANDROID_ABI STREQUAL "armeabi-v7a")
+            target_link_options(${target} PRIVATE -Wl,-z,max-page-size=16384)
+        endif()
     endif()
 endfunction()
 

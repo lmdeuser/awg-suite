@@ -1,6 +1,6 @@
 {
   "schema": "awg-suite-public-snapshot/2",
-  "source_revision": "6295121945a0",
+  "source_revision": "13b10e11ec9b",
   "license": "GPL-3.0-only",
   "functional_redactions": 0,
   "tag": "PUBLIC-SNAPSHOT",

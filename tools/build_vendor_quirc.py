@@ -122,10 +122,11 @@ def build_stage(
             else:
                 ndk = resolve_ndk(ndk_arg)
                 tbin = ndk / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
-                cc, ar = str(tbin / f"aarch64-linux-android{api}-clang"), str(tbin / "llvm-ar")
+                triple = "armv7a-linux-androideabi" if target == "android-armv7" else "aarch64-linux-android"
+                cc, ar = str(tbin / f"{triple}{api}-clang"), str(tbin / "llvm-ar")
                 if not Path(cc).is_file():
                     raise RuntimeError(f"missing NDK compiler: {cc}")
-                cflags = f"-std=c11 -O2 -fPIC -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=3 {pm} {extra_cflags}".strip()
+                cflags = f"-std=c11 -O2 -fPIC -ffunction-sections -fdata-sections -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 {pm} {extra_cflags}".strip()
             env = {k: v for k, v in os.environ.items() if not k.startswith("CCACHE")}
             env.update({"TMPDIR": tmp_str, "CCACHE_DISABLE": "1", "PYTHONDONTWRITEBYTECODE": "1"})
             obj_dir = Path(tmp_str) / "obj"
@@ -152,7 +153,7 @@ def build_stage(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--target", choices=("host", "android-arm64"), default="host")
+    ap.add_argument("--target", choices=("host", "android-arm64", "android-armv7"), default="host")
     ap.add_argument("--vendor-cache", type=Path, default=Path(os.environ.get("AWG_VENDOR_CACHE", vm.DEFAULT_CACHE)))
     ap.add_argument("--stage-root", type=Path, default=DEFAULT_STAGE_ROOT)
     ap.add_argument("--stage-dir", type=Path, default=None)

@@ -8,6 +8,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.location.provider.ProviderProperties
 import android.net.ConnectivityManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -50,7 +51,7 @@ class ApiContractProbe : BroadcastReceiver() {
                 val ownerUid = vpn.getInt("owner_uid_vpn", -1)
                 val selfUid = vpn.getInt("owner_uid_self", -1)
                 val ownerErr = sanitize(vpn.getString("owner_uid_err") ?: "")
-                val ok = fgsOk && prepNull && exclOk && estOk && loc[0] && loc[1] && loc[2] && ks[1] && ks[2] && ipcOk && tileOk && sockRc == 0
+                val ok = fgsOk && prepNull && (exclOk || Build.VERSION.SDK_INT < 33) && estOk && loc[0] && loc[1] && loc[2] && ks[1] && ks[2] && ipcOk && tileOk && sockRc == 0
 
                 val json = "{\"ok\":$ok,\"trust\":\"${sanitize(trustLabel)}\"," +
                     "\"fgs_special_use_ok\":$fgsOk,\"vpn_prepare_null\":$prepNull," +
@@ -93,14 +94,30 @@ class ApiContractProbe : BroadcastReceiver() {
             extras = Bundle().apply { putInt("satellites", 7); putFloat("meanCn0", 32.5f) }
         }
         val extrasOk = loc.extras?.getInt("satellites", 0) == 7
-        val props = ProviderProperties.Builder()
-            .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
-            .setAccuracy(ProviderProperties.ACCURACY_FINE)
-            .build()
         var mockOk = false
         try {
             runCatching { lm.removeTestProvider(LocationManager.GPS_PROVIDER) }
-            lm.addTestProvider(LocationManager.GPS_PROVIDER, props)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val props = ProviderProperties.Builder()
+                    .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
+                    .setAccuracy(ProviderProperties.ACCURACY_FINE)
+                    .build()
+                lm.addTestProvider(LocationManager.GPS_PROVIDER, props)
+            } else {
+                @Suppress("DEPRECATION")
+                lm.addTestProvider(
+                    LocationManager.GPS_PROVIDER,
+                    false,
+                    true,
+                    false,
+                    false,
+                    true,
+                    true,
+                    true,
+                    ProviderProperties.POWER_USAGE_LOW,
+                    ProviderProperties.ACCURACY_FINE,
+                )
+            }
             lm.setTestProviderEnabled(LocationManager.GPS_PROVIDER, true)
             lm.setTestProviderLocation(LocationManager.GPS_PROVIDER, loc)
             mockOk = true

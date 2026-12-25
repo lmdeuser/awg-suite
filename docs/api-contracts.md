@@ -57,6 +57,7 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `Location.setElapsedRealtimeNanos(long)` | 17 | |
 | `Location.setExtras(Bundle)` | 1 | |
 | `LocationManager.addTestProvider(String, ProviderProperties)` | 31 | |
+| `LocationManager.addTestProvider(String, boolean, boolean, boolean, boolean, boolean, boolean, boolean, int, int)` | 1 | API 29-30 fallback before `ProviderProperties` |
 | `LocationManager.removeTestProvider(String)` | 3 | |
 | `LocationManager.setTestProviderEnabled(String, boolean)` | 3 | |
 | `LocationManager.setTestProviderLocation(String, Location)` | 3 | |
@@ -113,6 +114,7 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `NotificationChannel` (`android.app.NotificationChannel`) | 26 | |
 | `NotificationManager` (`android.app.NotificationManager`) | 1 | |
 | `PendingIntent` (`android.app.PendingIntent`) | 1 | |
+| `startForeground(int, Notification)` | 5 | API 29-33 fallback before `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` |
 | `startForeground(int, Notification, int foregroundServiceType)` | 29 | |
 
 ## App / Activity / Lifecycle
@@ -120,6 +122,7 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | Call | API | verify |
 |------|-----|--------|
 | `Activity` (`android.app.Activity`) | 1 | |
+| `ActivityManager` / `isLowRamDevice()` / `getMemoryInfo(ActivityManager.MemoryInfo)` (`android.app.ActivityManager`) | 19 | Auto-select compact Unbound cache on <= 3 GiB RAM devices |
 | `ApplicationInfo` (`android.content.pm.ApplicationInfo`) | 1 | |
 | `BroadcastReceiver` (`android.content.BroadcastReceiver`) | 1 | |
 | `BroadcastReceiver.setResultCode(int)` | 1 | Ordered debug self-test result |
@@ -136,6 +139,8 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `IBinder` (`android.os.IBinder`) | 1 | |
 | `Intent` (`android.content.Intent`) | 1 | |
 | `Intent.ACTION_BOOT_COMPLETED` (`android.content.Intent`) | 1 | |
+| `Intent.getParcelableExtra(String)` (`android.content.Intent`) | 1 | API 29-32 fallback before typed `getParcelableExtra(String, Class)` |
+| `Intent.getParcelableExtra(String, Class)` (`android.content.Intent`) | 33 | Typed parcelable extraction for `ResultReceiver` on API 33+ |
 | `LocaleList` (`android.os.LocaleList`) | 24 | |
 | `Log` (`android.util.Log`) | 1 | |
 | `Looper` (`android.os.Looper`) | 1 | |
@@ -166,6 +171,8 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `TextView.setAllCaps(boolean)` | 14 | Preserve mixed-case button labels |
 | `Typeface` (`android.graphics.Typeface`) | 1 | |
 | `View` / `ViewGroup.LayoutParams` | 1 | |
+| `View.setForceDarkAllowed(boolean)` (`android.view.View`) | 29 | Disable OEM Force Dark inversion on pure-AMOLED views |
+| `View.setStateDescription(CharSequence)` (`android.view.View`) | 30 | Accessible power button state description on API 30+ |
 | `WebSettings` JavaScript/content/file/network flags | 17 | Offline SVG; network and content access disabled |
 | `WebView.loadDataWithBaseURL` / `destroy()` | 1 | Inline validated SVG only |
 | `WebViewClient.shouldOverrideUrlLoading(WebView, String)` | 1 | Blocks all navigation |
@@ -196,10 +203,13 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `Settings.Secure.putInt(ContentResolver, String, int)` (`android.provider.Settings`) | 1 | Sync `always_on_vpn_lockdown` (requires WRITE_SECURE_SETTINGS) |
 | `Editable` (`android.text.Editable`) / `TextWatcher` (`android.text.TextWatcher`) | 1 | |
 | `Display` (`android.view.Display`) | 1 | Read display rotation for Camera2 preview transform |
+| `Context.getDisplay()` / `Activity.getDisplay()` (`android.content.Context`) | 30 | Display rotation lookup on API 30+ |
 | `DisplayManager` (`android.hardware.display.DisplayManager`) | 17 | Listen for 180-degree display rotation in QR scanner |
 | `Gravity` (`android.view.Gravity`) | 1 | |
 | `MotionEvent` (`android.view.MotionEvent`) | 1 | |
 | `WindowInsets` (`android.view.WindowInsets`) / `WindowInsetsController` (`android.view.WindowInsetsController`) | 30 | |
+| `WindowInsets.getSystemWindowInsetLeft()` / `Top` / `Right` / `Bottom` (`android.view.WindowInsets`) | 20 | API 29 fallback before `WindowInsets.Type.systemBars()` |
+| `WindowManager.getDefaultDisplay()` (`android.view.WindowManager`) | 1 | API 29 fallback before `Activity.getDisplay()` |
 | `HorizontalScrollView` (`android.widget.HorizontalScrollView`) | 1 | |
 | `PopupMenu` (`android.widget.PopupMenu`) | 11 | |
 | `Space` (`android.widget.Space`) | 14 | |

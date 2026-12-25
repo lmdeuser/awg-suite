@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.LocaleList
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.hide(); window.statusBarColor = Color.BLACK; window.navigationBarColor = Color.BLACK
+        window.decorView.isForceDarkAllowed = false
         val mp = ViewGroup.LayoutParams.MATCH_PARENT; val wc = ViewGroup.LayoutParams.WRAP_CONTENT
         homeView = HomePanelView(this).apply {
             onPowerClick = { if (!isPreviewFixture) handlePowerClick() }; onOpenServers = { selectTab(MainTab.SERVERS) }
@@ -109,7 +111,16 @@ class MainActivity : Activity() {
         val content = FrameLayout(this).apply { setBackgroundColor(AmoledTheme.BG_BLACK); tabViews.values.forEach { addView(it, FrameLayout.LayoutParams(mp, mp)) } }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(AmoledTheme.BG_BLACK)
-            setOnApplyWindowInsetsListener { v, ins -> val b = ins.getInsets(WindowInsets.Type.systemBars()); v.setPadding(b.left, b.top, b.right, b.bottom); ins }
+            setOnApplyWindowInsetsListener { v, ins ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val b = ins.getInsets(WindowInsets.Type.systemBars())
+                    v.setPadding(b.left, b.top, b.right, b.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop, ins.systemWindowInsetRight, ins.systemWindowInsetBottom)
+                }
+                ins
+            }
             addView(content, LinearLayout.LayoutParams(mp, 0, 1f)); addView(bannerView, LinearLayout.LayoutParams(mp, wc)); addView(bottomNav, LinearLayout.LayoutParams(mp, wc))
         }
         setContentView(root)
@@ -363,7 +374,9 @@ class MainActivity : Activity() {
     }
     private fun handleViewIntent(i: Intent?) {
         if (i?.action != Intent.ACTION_VIEW) return
+        if ((i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val uri = i.data ?: return
+        setIntent(Intent(this, MainActivity::class.java))
         if (uri.scheme.equals("vpn", ignoreCase = true)) flow.importRawConfig(uri.toString()) { selectTab(MainTab.SERVERS); renderLive() }
         else flow.importFromUri(uri, isQr = false) { selectTab(MainTab.SERVERS); renderLive() }
     }

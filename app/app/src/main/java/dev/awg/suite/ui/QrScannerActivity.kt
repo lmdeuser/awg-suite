@@ -49,6 +49,7 @@ class QrScannerActivity : Activity() {
         super.onCreate(savedInstanceState)
         autoPermRequested = savedInstanceState?.getBoolean(STATE_AUTO_PERM, false) ?: false
         actionBar?.hide(); window.statusBarColor = Color.BLACK; window.navigationBarColor = Color.BLACK
+        window.decorView.isForceDarkAllowed = false
         val mp = ViewGroup.LayoutParams.MATCH_PARENT; val wc = ViewGroup.LayoutParams.WRAP_CONTENT
         val dp = { v: Float -> AmoledTheme.dp(this, v) }
         fun cardBtn(res: Int, accent: Boolean, onClick: () -> Unit) = Button(this).apply {
@@ -92,7 +93,16 @@ class QrScannerActivity : Activity() {
         }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(AmoledTheme.BG_BLACK)
-            setOnApplyWindowInsetsListener { v, ins -> val b = ins.getInsets(WindowInsets.Type.systemBars()); v.setPadding(b.left, b.top, b.right, b.bottom); ins }
+            setOnApplyWindowInsetsListener { v, ins ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val b = ins.getInsets(WindowInsets.Type.systemBars())
+                    v.setPadding(b.left, b.top, b.right, b.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop, ins.systemWindowInsetRight, ins.systemWindowInsetBottom)
+                }
+                ins
+            }
             addView(topBar, LinearLayout.LayoutParams(mp, wc)); addView(previewBox, LinearLayout.LayoutParams(mp, 0, 1f)); addView(footer, LinearLayout.LayoutParams(mp, wc))
         })
     }
@@ -288,7 +298,12 @@ class QrScannerActivity : Activity() {
         }
     private fun applyPreviewTransform(viewW: Int, viewH: Int) {
         if (viewW <= 0 || viewH <= 0 || previewSize.width <= 0 || previewSize.height <= 0) return
-        val rot = display?.rotation ?: Surface.ROTATION_0
+        val rot = if (Build.VERSION.SDK_INT >= 30) {
+            display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+        }
         val m = Matrix(); val cx = viewW * 0.5f; val cy = viewH * 0.5f
         if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) {
             val vRect = RectF(0f, 0f, viewW.toFloat(), viewH.toFloat())

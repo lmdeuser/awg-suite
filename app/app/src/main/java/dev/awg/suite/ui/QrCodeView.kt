@@ -226,6 +226,8 @@ class QrCodeView(context: Context, payload: String) : View(context) {
         color = Color.DKGRAY; textAlign = Paint.Align.CENTER; textSize = AmoledTheme.dp(context, 13f).toFloat()
     }
 
+    init { isForceDarkAllowed = false }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val sz = minOf(MeasureSpec.getSize(widthMeasureSpec), AmoledTheme.dp(context, 240f))
         val finalSz = if (sz > 0) sz else AmoledTheme.dp(context, 220f)

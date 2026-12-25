@@ -28,6 +28,7 @@ class CaptchaActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
+        window.decorView.isForceDarkAllowed = false
         val captchaId = intent.getStringExtra(EXTRA_ID).orEmpty()
         val image = intent.getStringExtra(EXTRA_IMAGE).orEmpty()
         if (captchaId.length !in 1..128 || image.isEmpty()) {

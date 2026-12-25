@@ -17,6 +17,7 @@ import "C"
 
 import (
 	"bytes"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -28,14 +29,21 @@ import (
 )
 
 const (
-	bridgeABIVersion int32 = 1
-	bridgeMemLimit         = 24 << 20
-	bridgeGCPercent        = 50
+	bridgeABIVersion   int32 = 1
+	bridgeMemLimit           = 24 << 20
+	bridgeMemLimitArm        = 12 << 20
+	bridgeGCPercent          = 50
+	bridgeGCPercentArm       = 35
 )
 
 func init() {
-	debug.SetMemoryLimit(bridgeMemLimit)
-	debug.SetGCPercent(bridgeGCPercent)
+	if runtime.GOARCH == "arm" {
+		debug.SetMemoryLimit(bridgeMemLimitArm)
+		debug.SetGCPercent(bridgeGCPercentArm)
+	} else {
+		debug.SetMemoryLimit(bridgeMemLimit)
+		debug.SetGCPercent(bridgeGCPercent)
+	}
 }
 
 func abiVersion() int32   { return bridgeABIVersion }

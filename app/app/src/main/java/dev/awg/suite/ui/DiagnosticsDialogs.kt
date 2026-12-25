@@ -53,7 +53,10 @@ object DiagnosticsDialogs {
             text = ctx.getString(R.string.diag_explain_btn); isAllCaps = false; textSize = 13f; setTextColor(Color.BLACK)
             minimumHeight = dp(ctx, AmoledTheme.MIN_TOUCH_DP); minHeight = dp(ctx, AmoledTheme.MIN_TOUCH_DP)
             background = AmoledTheme.cardDrawable(ctx, AmoledTheme.MINT, Color.TRANSPARENT, 10f, 0f)
-            setOnClickListener { Thread { reloadStatuses(runCatching { onExplain(targetIn.text.toString().trim()) }.getOrDefault("{}")) }.start() }
+            setOnClickListener {
+                val query = targetIn.text.toString().trim()
+                Thread { reloadStatuses(runCatching { onExplain(query) }.getOrDefault("{}")) }.start()
+            }
         }
         val body = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL

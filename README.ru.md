@@ -49,9 +49,9 @@ AWG Suite совмещает VPN и блокировщик рекламы в о�
 ## Быстрый старт
 
 ### Системные требования
-- **Android:** версия 13 или новее (`minSdk 33`, только 64-битные устройства `arm64-v8a`).
-- **Память и хранилище:** не менее 4 ГБ ОЗУ (рекомендуется 6 ГБ и больше), не менее 300 МБ свободного места.
-- **Root:** не требуется (работает на обычных телефонах с заблокированным загрузчиком).
+- **Android 13+ (основная сборка):** версия 13 или новее (`minSdk 33`, 64-битные устройства `arm64-v8a` с выравниванием под 16 КБ страницы; рекомендуется от 4 ГБ ОЗУ).
+- **Android 10-12 (отдельные сборки):** отдельные APK под Android 10+ (`minSdk 29`) для 64-битных (`arm64-v8a`) и 32-битных (`armeabi-v7a`) устройств (оптимизированы под устройства с 2 ГБ ОЗУ: автовыбор компактного кеша резолвера и сниженный лимит памяти Go для 32-бит ARM).
+- **Память и Root:** не менее 300 МБ свободного места. Root **не** требуется (работает на обычных телефонах с заблокированным загрузчиком).
 
 ### Шаги установки
 1. **Скачайте APK** со [страницы Releases](https://github.com/lmdeuser/awg-suite/releases/latest) (файл можно проверить по приложенному `SHA256SUMS.txt`).
@@ -122,8 +122,12 @@ python3 -B tools/vendor_manifest.py fetch --cache "$AWG_VENDOR_CACHE"
 # 2. Запустить статические проверки, проверки слоёв, zero-telemetry, parity-векторы (540 кейсов) и C++ ASan/UBSan host-тесты
 GATE_STRICT=1 tools/gate.sh host
 
-# 3. Запустить Android unit-тесты, проверку нулевой телеметрии и собрать release APK arm64-v8a
+# 3. Запустить Android unit-тесты, проверку нулевой телеметрии и собрать основной release APK под Android 13+ arm64-v8a (16 КБ страницы)
 gradle -p app :app:testDebugUnitTest :app:verifyZeroTelemetry :app:assembleRelease --console=plain
+
+# 4. (Опционально) Собрать отдельные release APK под Android 10+ (minSdk 29) для arm64-v8a или 32-битного armeabi-v7a
+gradle -p app -PAWG_MIN_SDK=29 -PAWG_ABIS=arm64-v8a :app:assembleRelease --console=plain
+gradle -p app -PAWG_MIN_SDK=29 -PAWG_ABIS=armeabi-v7a :app:assembleRelease --console=plain
 ```
 
 </details>

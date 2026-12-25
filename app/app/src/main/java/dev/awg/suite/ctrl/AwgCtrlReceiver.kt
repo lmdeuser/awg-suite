@@ -80,7 +80,9 @@ class AwgCtrlReceiver : BroadcastReceiver() {
                 context.startForegroundService(
                     Intent(context, AwgVpnService::class.java).apply {
                         action = AwgVpnService.ACTION_RESOLVER_START
-                        putExtra(AwgVpnService.EXTRA_COMPACT_CACHE, intent.getBooleanExtra("compact_cache", false))
+                        if (intent.hasExtra("compact_cache")) {
+                            putExtra(AwgVpnService.EXTRA_COMPACT_CACHE, intent.getBooleanExtra("compact_cache", false))
+                        }
                         putExtra(AwgVpnService.EXTRA_DISABLE_IPV6, intent.getBooleanExtra("disable_ipv6", true))
                         putExtra(AwgVpnService.EXTRA_TLS_BUNDLE, intent.getStringExtra("tls_bundle") ?: "")
                     },
@@ -101,7 +103,9 @@ class AwgCtrlReceiver : BroadcastReceiver() {
                         action = AwgVpnService.ACTION_TUNNEL_START
                         putExtra(AwgVpnService.EXTRA_UAPI, intent.getStringExtra("uapi") ?: "")
                         putExtra(AwgVpnService.EXTRA_SPLIT_MODE, intent.getStringExtra("split_mode") ?: "ru-bypass")
-                        putExtra(AwgVpnService.EXTRA_COMPACT_CACHE, intent.getBooleanExtra("compact_cache", false))
+                        if (intent.hasExtra("compact_cache")) {
+                            putExtra(AwgVpnService.EXTRA_COMPACT_CACHE, intent.getBooleanExtra("compact_cache", false))
+                        }
                         putExtra(AwgVpnService.EXTRA_DISABLE_IPV6, intent.getBooleanExtra("disable_ipv6", true))
                         putExtra(AwgVpnService.EXTRA_TLS_BUNDLE, intent.getStringExtra("tls_bundle") ?: "")
                     },

@@ -115,22 +115,27 @@ def build_stage(
         else:
             ndk = resolve_ndk(ndk_arg)
             tbin = ndk / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
-            cc, ar, ranlib = str(tbin / f"aarch64-linux-android{api}-clang"), str(tbin / "llvm-ar"), str(tbin / "llvm-ranlib")
+            is_v7 = target == "android-armv7"
+            triple = "armv7a-linux-androideabi" if is_v7 else "aarch64-linux-android"
+            ssl_target = "android-arm" if is_v7 else "android-arm64"
+            cmake_abi = "armeabi-v7a" if is_v7 else "arm64-v8a"
+            page_flag = "" if is_v7 else "-Wl,-z,max-page-size=16384"
+            cc, ar, ranlib = str(tbin / f"{triple}{api}-clang"), str(tbin / "llvm-ar"), str(tbin / "llvm-ranlib")
             if not Path(cc).is_file():
                 raise RuntimeError(f"missing NDK compiler: {cc}")
             env["ANDROID_NDK_ROOT"] = str(ndk)
             env["PATH"] = f"{tbin}:{env.get('PATH', '')}"
-            cflags = f"-O2 -fPIC -ffunction-sections -fdata-sections -fstack-protector-strong -D_FORTIFY_SOURCE=3 {pm} {extra_cflags}".strip()
-            ldflags = f"-L{ws}/lib -Wl,-z,max-page-size=16384 {extra_ldflags}".strip()
+            cflags = f"-O2 -fPIC -ffunction-sections -fdata-sections -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 {pm} {extra_cflags}".strip()
+            ldflags = f"-L{ws}/lib {page_flag} {extra_ldflags}".strip()
             ssl_env = env
-            ssl_cfg = ["android-arm64", "--prefix=/", "--openssldir=/etc/ssl", "--libdir=lib", *OPENSSL_OPTS, f"-D__ANDROID_API__={api}", *shlex.split(cflags)]
+            ssl_cfg = [ssl_target, "--prefix=/", "--openssldir=/etc/ssl", "--libdir=lib", *OPENSSL_OPTS, f"-D__ANDROID_API__={api}", *shlex.split(cflags)]
             ev_tc = [
                 f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build' / 'cmake' / 'android.toolchain.cmake'}",
-                "-DANDROID_ABI=arm64-v8a", f"-DANDROID_PLATFORM=android-{api}", "-DANDROID_STL=c++_static",
+                f"-DANDROID_ABI={cmake_abi}", f"-DANDROID_PLATFORM=android-{api}", "-DANDROID_STL=c++_static",
                 "-DCMAKE_HAVE_LIBC_PTHREAD=ON", f"-DCMAKE_C_FLAGS={cflags}",
             ]
             ub_args = [
-                "--host=aarch64-linux-android", f"CC={cc}", f"AR={ar}", f"RANLIB={ranlib}",
+                f"--host={triple}", f"CC={cc}", f"AR={ar}", f"RANLIB={ranlib}",
                 "ac_cv_func_malloc_0_nonnull=yes", "ac_cv_func_realloc_0_nonnull=yes", f"CFLAGS={cflags}", f"LDFLAGS={ldflags}",
             ]
 
@@ -171,7 +176,7 @@ def build_stage(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--target", choices=("host", "android-arm64"), required=True)
+    ap.add_argument("--target", choices=("host", "android-arm64", "android-armv7"), required=True)
     ap.add_argument("--vendor-cache", type=Path, default=Path(os.environ.get("AWG_VENDOR_CACHE", vm.DEFAULT_CACHE)))
     ap.add_argument("--stage-root", type=Path, default=DEFAULT_STAGE_ROOT)
     ap.add_argument("--stage-dir", type=Path, default=None)

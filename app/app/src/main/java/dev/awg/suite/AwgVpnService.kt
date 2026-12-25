@@ -1,5 +1,6 @@
 package dev.awg.suite
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,6 +14,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -219,14 +221,19 @@ class AwgVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Tunnel standby"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        val standbyNotif = buildNotification("Tunnel standby")
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, standbyNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, standbyNotif)
+        }
 
         if (intent == null || intent.action.isNullOrEmpty() || intent.action == "android.net.VpnService") {
             return handleUiConnect(Intent(this, AwgVpnService::class.java).apply { action = ACTION_UI_CONNECT }, startId)
         }
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (intent?.action == ACTION_API_PROBE && isDebuggable) {
-            val rr = intent.getParcelableExtra(EXTRA_RESULT_RECEIVER, ResultReceiver::class.java)
+            val rr = getResultReceiverExtra(intent)
             Thread {
                 val out = runVpnAndFgsProbe()
                 rr?.send(0, out)
@@ -263,7 +270,7 @@ class AwgVpnService : VpnService() {
             if (!startResolverSession(
                     intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: "",
                     intent.getBooleanExtra(EXTRA_DISABLE_IPV6, true),
-                    intent.getBooleanExtra(EXTRA_COMPACT_CACHE, false),
+                    resolveCompactCache(intent),
                 )
             ) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -285,7 +292,7 @@ class AwgVpnService : VpnService() {
                     intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "ru-bypass",
                     intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: "",
                     intent.getBooleanExtra(EXTRA_DISABLE_IPV6, true),
-                    intent.getBooleanExtra(EXTRA_COMPACT_CACHE, false),
+                    resolveCompactCache(intent),
                     allowDefaultTestUapi = true,
                     tunnelDns = tdns,
                     iface = iface,
@@ -316,7 +323,7 @@ class AwgVpnService : VpnService() {
             val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "ru-bypass"
             val tlsBundle = intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: ""
             val disableIpv6 = intent.getBooleanExtra(EXTRA_DISABLE_IPV6, true)
-            val compactCache = intent.getBooleanExtra(EXTRA_COMPACT_CACHE, false)
+            val compactCache = resolveCompactCache(intent)
             val (gen, prevCountry) = synchronized(tunnelLock) {
                 val prev = VpnUiState.snapshot().activeCountryCode
                 beginConnecting(country) to prev
@@ -437,8 +444,22 @@ class AwgVpnService : VpnService() {
         return true
     }
 
+    private fun isLowRamDevice(): Boolean {
+        val am = getSystemService(ActivityManager::class.java) ?: return false
+        if (am.isLowRamDevice) return true
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return mi.totalMem in 1L..(3L * 1024L * 1024L * 1024L)
+    }
+
+    private fun resolveCompactCache(intent: Intent): Boolean =
+        if (intent.hasExtra(EXTRA_COMPACT_CACHE)) intent.getBooleanExtra(EXTRA_COMPACT_CACHE, false) else isLowRamDevice()
+
     private fun buildNotification(text: String): Notification {
-        val contentIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val contentIntent = PendingIntent.getActivity(this, 0, launchIntent, PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("AWG Suite")
             .setContentText(text)
@@ -494,7 +515,7 @@ class AwgVpnService : VpnService() {
                 val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "ru-bypass"
                 val tlsBundle = intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: ""
                 val disableIpv6 = intent.getBooleanExtra(EXTRA_DISABLE_IPV6, true)
-                val compactCache = intent.getBooleanExtra(EXTRA_COMPACT_CACHE, false)
+                val compactCache = resolveCompactCache(intent)
                 Thread {
                     if (connectGen.get() != gen || destroyed) return@Thread
                     var fetchedRaw = raw
@@ -580,7 +601,7 @@ class AwgVpnService : VpnService() {
         val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "ru-bypass"
         val tlsBundle = intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: ""
         val disableIpv6 = intent.getBooleanExtra(EXTRA_DISABLE_IPV6, true)
-        val compactCache = intent.getBooleanExtra(EXTRA_COMPACT_CACHE, false)
+        val compactCache = resolveCompactCache(intent)
         uiSvcExec.execute {
             if (connectGen.get() != gen) return@execute
             val iface = extractInterfaceParams(rawConfigForDns)
@@ -1015,8 +1036,13 @@ class AwgVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
             .addDnsServer("10.255.0.1")
-            .excludeRoute(IpPrefix(InetAddress.getByName("192.0.2.0"), 24))
-        out.putBoolean("exclude_route_ok", true)
+        val exclOk = if (Build.VERSION.SDK_INT >= 33) {
+            b.excludeRoute(IpPrefix(InetAddress.getByName("192.0.2.0"), 24))
+            true
+        } else {
+            false
+        }
+        out.putBoolean("exclude_route_ok", exclOk)
 
         val pfd = b.establish()
         if (pfd != null) {
@@ -1197,14 +1223,22 @@ class AwgVpnService : VpnService() {
         return null
     }
 
+    @Suppress("DEPRECATION")
+    private fun getResultReceiverExtra(intent: Intent): ResultReceiver? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(EXTRA_RESULT_RECEIVER, ResultReceiver::class.java)
+        } else {
+            intent.getParcelableExtra(EXTRA_RESULT_RECEIVER)
+        }
+
     private fun handleSubOp(intent: Intent, startId: Int): Int {
-        val rr = intent.getParcelableExtra(EXTRA_RESULT_RECEIVER, ResultReceiver::class.java)
+        val rr = getResultReceiverExtra(intent)
         val cmd = intent.getStringExtra("sub_cmd").orEmpty()
         val params = SubCtrlHandler.paramsFromIntent(intent)
         val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "ru-bypass"
         val tlsBundle = intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: ""
         val disableIpv6 = intent.getBooleanExtra(EXTRA_DISABLE_IPV6, true)
-        val compactCache = intent.getBooleanExtra(EXTRA_COMPACT_CACHE, false)
+        val compactCache = resolveCompactCache(intent)
         val subGen = synchronized(tunnelLock) { connectGen.get() }
         Thread {
             val extraBundle = Bundle()

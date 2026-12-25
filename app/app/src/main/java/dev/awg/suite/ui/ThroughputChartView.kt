@@ -67,7 +67,10 @@ class ThroughputChartView(context: Context) : View(context) {
     private val linePath = Path()
     private val areaPath = Path()
 
-    init { setBackgroundColor(AmoledTheme.BG_BLACK) }
+    init {
+        setBackgroundColor(AmoledTheme.BG_BLACK)
+        isForceDarkAllowed = false
+    }
 
     fun setSeries(dl: List<Float>, ul: List<Float>) {
         if (dlSamples == dl && ulSamples == ul) return
@@ -99,7 +102,6 @@ class ThroughputChartView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(AmoledTheme.BG_BLACK)
         val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         ensureShaders(h)

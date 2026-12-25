@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
@@ -187,13 +188,16 @@ class PowerContourView(context: Context) : View(context) {
     }
 
     private fun updateStateDescription() {
-        stateDescription = context.getString(when (vpnState) {
+        val statusText = context.getString(when (vpnState) {
             VpnConnectionState.CONNECTED -> R.string.status_connected
             VpnConnectionState.CONNECTING -> R.string.status_connecting
             VpnConnectionState.RECONNECTING -> R.string.status_reconnecting
             VpnConnectionState.DISCONNECTED -> R.string.status_disconnected
             VpnConnectionState.ERROR -> R.string.status_error
         })
+        if (Build.VERSION.SDK_INT >= 30) {
+            stateDescription = statusText
+        }
     }
 
     override fun onDraw(canvas: Canvas) {

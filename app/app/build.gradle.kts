@@ -5,7 +5,27 @@ plugins {
 }
 
 val appVersionCode = file("../../VERSION_CODE").readText().trim().toInt()
+val awgMinSdk = (findProperty("AWG_MIN_SDK")?.toString() ?: System.getenv("AWG_MIN_SDK") ?: "33").trim().toInt()
+require(awgMinSdk in 29..35) { "Unsupported AWG_MIN_SDK=$awgMinSdk (expected 29..35)" }
+val awgAbisRaw = (findProperty("AWG_ABIS")?.toString() ?: System.getenv("AWG_ABIS") ?: "arm64-v8a").trim()
+val awgAbis = awgAbisRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+require(awgAbis.isNotEmpty() && awgAbis.all { it == "arm64-v8a" || it == "armeabi-v7a" }) {
+    "Unsupported AWG_ABIS=$awgAbisRaw (expected arm64-v8a and/or armeabi-v7a)"
+}
+val awgNativePlatform = if (awgMinSdk >= 33) 35 else awgMinSdk
+val awgVersionSuffix = when {
+    awgMinSdk == 29 -> "-android10"
+    awgMinSdk < 33 -> "-api$awgMinSdk"
+    else -> ""
+}
+val awgAbisKey = awgAbis.joinToString("_")
+val awgRootSuffix = when {
+    awgMinSdk == 33 && awgAbisKey == "arm64-v8a" -> ""
+    awgAbisKey == "arm64-v8a" -> "-api$awgMinSdk"
+    else -> "-api$awgMinSdk-$awgAbisKey"
+}
 val asanJniLibsDir = layout.buildDirectory.dir("generated/asanJniLibs")
+val asanResDir = layout.buildDirectory.dir("generated/asanResources")
 
 android {
     namespace = "dev.awg.suite"
@@ -15,17 +35,17 @@ android {
 
     defaultConfig {
         applicationId = "dev.awg.suite"
-        minSdk = 33
+        minSdk = awgMinSdk
         targetSdk = 35
         versionCode = appVersionCode
-        versionName = "0.2.1"
+        versionName = "0.2.2$awgVersionSuffix"
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += awgAbis
         }
         externalNativeBuild {
             cmake {
                 val awgEnableResolver = (findProperty("AWG_ENABLE_RESOLVER")?.toString() ?: System.getenv("AWG_ENABLE_RESOLVER") ?: "ON").trim()
-                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_PLATFORM=android-35", "-DAWG_ENABLE_RESOLVER=$awgEnableResolver")
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_PLATFORM=android-$awgNativePlatform", "-DAWG_ENABLE_RESOLVER=$awgEnableResolver")
             }
         }
     }
@@ -35,7 +55,7 @@ android {
             path = file("../../CMakeLists.txt")
             version = System.getenv("AWG_CMAKE_VERSION") ?: "4.3.6"
             val awgScratch = System.getenv("AWG_SCRATCH")?.takeIf { it.isNotBlank() } ?: "/var/tmp"
-            val awgBuildRoot = System.getenv("AWG_BUILD_ROOT")?.takeIf { it.isNotBlank() } ?: "$awgScratch/awg-suite-gradle"
+            val awgBuildRoot = System.getenv("AWG_BUILD_ROOT")?.takeIf { it.isNotBlank() } ?: "$awgScratch/awg-suite-gradle$awgRootSuffix"
             buildStagingDirectory = file("$awgBuildRoot/cxx")
         }
     }
@@ -80,6 +100,7 @@ android {
     sourceSets {
         getByName("asan") {
             jniLibs.directories.add(asanJniLibsDir.get().asFile.path)
+            resources.directories.add(asanResDir.get().asFile.path)
         }
     }
 
@@ -89,20 +110,41 @@ android {
     }
 }
 
-val copyAsanRuntime = tasks.register<Copy>("copyAsanRuntime") {
+val copyAsanRuntime = tasks.register("copyAsanRuntime") {
     val sdkRoot = System.getenv("ANDROID_HOME") ?: "/srv/ssd/Android"
     val ndkToolchain = File(sdkRoot, "ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64")
-    val asanRt = ndkToolchain.resolve("lib/clang").listFiles()
+    val clangLibDir = ndkToolchain.resolve("lib/clang").listFiles()
         ?.sortedBy { it.name }
         ?.lastOrNull()
-        ?.resolve("lib/linux/libclang_rt.asan-aarch64-android.so")
-        ?: error("Missing NDK ASan runtime libclang_rt.asan-aarch64-android.so")
-    from(asanRt)
-    into(asanJniLibsDir.map { it.dir("arm64-v8a") })
+        ?.resolve("lib/linux")
+        ?: error("Missing NDK clang runtime dir")
+    val jniOut = asanJniLibsDir.get().asFile
+    val resOut = asanResDir.get().asFile
+    outputs.dirs(jniOut, resOut)
+    doLast {
+        jniOut.deleteRecursively()
+        resOut.deleteRecursively()
+        for (abi in awgAbis) {
+            val rtName = if (abi == "armeabi-v7a") "libclang_rt.asan-arm-android.so" else "libclang_rt.asan-aarch64-android.so"
+            val rtSrc = clangLibDir.resolve(rtName)
+            check(rtSrc.isFile) { "Missing NDK ASan runtime $rtSrc" }
+            val dstSo = jniOut.resolve("$abi/$rtName")
+            dstSo.parentFile.mkdirs()
+            rtSrc.copyTo(dstSo, overwrite = true)
+            val wrap = resOut.resolve("lib/$abi/wrap.sh")
+            wrap.parentFile.mkdirs()
+            wrap.writeText(
+                "#!/system/bin/sh\nHERE=\$(cd \"\$(dirname \"\$0\")\" && pwd)\n" +
+                    "export ASAN_OPTIONS=allow_user_segv_handler=1:detect_leaks=0:detect_container_overflow=0\n" +
+                    "export LD_PRELOAD=\"\$HERE/$rtName\"\nexec \"\$@\"\n",
+            )
+            wrap.setExecutable(true, false)
+        }
+    }
 }
 
 tasks.configureEach {
-    if (name.startsWith("merge") && name.contains("Asan") && name.endsWith("JniLibFolders")) {
+    if (name.startsWith("merge") && name.contains("Asan") && (name.endsWith("JniLibFolders") || name.endsWith("JavaResource"))) {
         dependsOn(copyAsanRuntime)
     }
 }

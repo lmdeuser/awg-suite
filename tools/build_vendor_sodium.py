@@ -87,14 +87,15 @@ def build_stage(stage: Path, key: str, tb: Path, target: str, ndk: Path | None, 
         env["TMPDIR"] = tmp_str
         env["CFLAGS"] = f"-O2 -fPIC -ffunction-sections -fdata-sections {pm} {cflags}".strip()
         configure = [str(src / "configure"), f"--prefix={out}", "--disable-shared", "--enable-static", "--disable-dependency-tracking"]
-        if target == "android-arm64":
+        if target in ("android-arm64", "android-armv7"):
             if ndk is None:
                 raise RuntimeError("Android NDK root is required")
             tbin = ndk / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
-            env["CC"] = str(tbin / f"aarch64-linux-android{api}-clang")
+            triple = "armv7a-linux-androideabi" if target == "android-armv7" else "aarch64-linux-android"
+            env["CC"] = str(tbin / f"{triple}{api}-clang")
             env["AR"] = str(tbin / "llvm-ar")
             env["RANLIB"] = str(tbin / "llvm-ranlib")
-            configure.append("--host=aarch64-linux-android")
+            configure.append(f"--host={triple}")
         jobs = str(max(1, int(os.environ.get("AWG_JOBS") or os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or min(3, os.cpu_count() or 1))))
         subprocess.run(configure, cwd=build, env=env, check=True, stdout=sys.stderr)
         subprocess.run(["make", f"-j{jobs}"], cwd=build, env=env, check=True, stdout=sys.stderr)
@@ -107,7 +108,7 @@ def build_stage(stage: Path, key: str, tb: Path, target: str, ndk: Path | None, 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--target", choices=("host", "android-arm64"), default="host")
+    ap.add_argument("--target", choices=("host", "android-arm64", "android-armv7"), default="host")
     ap.add_argument("--vendor-cache", type=Path, default=Path(os.environ.get("AWG_VENDOR_CACHE", vm.DEFAULT_CACHE)))
     ap.add_argument("--stage-root", type=Path, default=DEFAULT_STAGE_ROOT)
     ap.add_argument("--ndk-root", type=Path, default=None)
