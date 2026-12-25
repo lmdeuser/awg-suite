@@ -69,7 +69,7 @@ object PremiumKeySheet {
         var current = initial
         val copyOutBtn = btn(ctx, R.string.peers_copy_uri) { copyText(ctx, "awg_premium", outPayload) }
         val shareOutBtn = btn(ctx, R.string.peers_share) {
-            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, outPayload), ctx.getString(R.string.peers_share)))
+            runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, outPayload), ctx.getString(R.string.peers_share))) }
         }
         val saveOutBtn = btn(ctx, R.string.premium_mgr_save_file) { actions.onSaveFile(outFileName, outPayload) }
         val qrOutBtn = btn(ctx, R.string.premium_mgr_show_qr) { showQrDialog(ctx, outPayload) }
@@ -143,9 +143,9 @@ object PremiumKeySheet {
                         if (dev.isCurrent && actions.isTunnelActive()) {
                             Toast.makeText(ctx, R.string.premium_mgr_unlink_active_blocked, Toast.LENGTH_SHORT).show(); return@btn
                         }
-                        AlertDialog.Builder(ctx).setMessage(ctx.getString(R.string.premium_mgr_unlink_confirm, label))
+                        AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setMessage(ctx.getString(R.string.premium_mgr_unlink_confirm, label))
                             .setPositiveButton(R.string.premium_mgr_unlink_device) { _, _ -> runBg(refreshAfter = true) { cb -> actions.onRevokeSlot(dev.uuid, dev.serverCountryCode, dev.isCurrent, cb) } }
-                            .setNegativeButton(R.string.common_close, null).show()
+                            .setNegativeButton(R.string.common_close, null).show())
                     })
                 }
                 devicesBox.addView(row)
@@ -190,19 +190,19 @@ object PremiumKeySheet {
             val list = current.availableCountries
             if (list.isEmpty()) { Toast.makeText(ctx, R.string.servers_empty, Toast.LENGTH_SHORT).show(); return@btn }
             val labels = list.map { "${it.second} (${it.first})" }.toTypedArray()
-            AlertDialog.Builder(ctx).setTitle(R.string.premium_mgr_pick_country).setItems(labels) { _, idx ->
+            AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setTitle(R.string.premium_mgr_pick_country).setItems(labels) { _, idx ->
                 val cc = list[idx].first
                 runBg(fileName = "$cc.conf", onPayload = {}, copyRes = R.string.peers_copy_conf, refreshAfter = true) { cb -> actions.onExportNativeConfFor(cc, cb) }
-            }.show()
+            }.show())
         }
         val body = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(infoCard); addView(renewBtn, lp(8f))
             addView(btn(ctx, R.string.premium_mgr_rename) {
                 val nmIn = input(ctx, R.string.premium_mgr_name_hint, false).apply { setText(current.customName) }
-                AlertDialog.Builder(ctx).setTitle(R.string.premium_mgr_rename).setView(nmIn)
+                AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setTitle(R.string.premium_mgr_rename).setView(nmIn)
                     .setPositiveButton(R.string.common_save) { _, _ -> runBg(refreshAfter = true) { cb -> actions.onRenameSubscription(nmIn.text.toString().trim(), cb) } }
-                    .setNegativeButton(R.string.common_close, null).show()
+                    .setNegativeButton(R.string.common_close, null).show())
             }, lp(6f))
             addView(keyIn, lp(8f))
             addView(btn(ctx, R.string.premium_mgr_import_btn, accent = true) { runBg(refreshAfter = true) { cb -> actions.onImportKey(keyIn.text.toString().trim(), cb) } }, lp(6f))
@@ -242,10 +242,10 @@ object PremiumKeySheet {
             addView(tv(13f, AmoledTheme.TEXT_PRIMARY, true).apply { text = ctx.getString(R.string.premium_mgr_support_header) }, lp(10f))
             addView(supportBox, lp(4f))
             addView(btn(ctx, R.string.premium_mgr_remove_app, fg = AmoledTheme.RED_ERROR) {
-                AlertDialog.Builder(ctx).setMessage(R.string.premium_mgr_remove_confirm)
+                AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setMessage(R.string.premium_mgr_remove_confirm)
                     .setPositiveButton(R.string.servers_my_delete) { _, _ ->
                         runBg { cb -> actions.onDeleteSubscription { ok, m -> cb(ok, m); if (ok) main.post { onUpdated(PremiumSummary()); dlg.dismiss() } } }
-                    }.setNegativeButton(R.string.common_close, null).show()
+                    }.setNegativeButton(R.string.common_close, null).show())
             }, lp(10f))
             addView(btn(ctx, R.string.common_close) { dlg.dismiss() }, lp(8f))
         }
@@ -259,7 +259,7 @@ object PremiumKeySheet {
             addView(ScrollView(ctx).apply { addView(body, LinearLayout.LayoutParams(mp, wc)) }, LinearLayout.LayoutParams(mp, wc))
         }
         dlg = AlertDialog.Builder(ctx).setView(wrap).create().apply {
-            show(); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(ctx, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
+            show(); AmoledTheme.disableForceDark(this); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(ctx, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
         }
     }
 
@@ -288,7 +288,7 @@ object PremiumKeySheet {
             addView(Space(ctx), LinearLayout.LayoutParams(1, dp(ctx, 12f)))
             addView(QrCodeView(ctx, payload))
         }
-        AlertDialog.Builder(ctx).setView(box).setPositiveButton(R.string.common_close, null).show()
+        AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setView(box).setPositiveButton(R.string.common_close, null).show())
     }
 
     private fun copyText(c: Context, label: String, value: String) {

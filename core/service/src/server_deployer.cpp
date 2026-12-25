@@ -31,29 +31,18 @@ std::string shell_quote(std::string_view s) {
 }
 bool ok_res(const ports::SshResult& r) noexcept { return r.ok && r.exit_code == 0 && r.error.empty(); }
 std::string err_of(const ports::SshResult& r, const char* fb) { return !r.error.empty() ? r.error : (!r.stderr_text.empty() ? r.stderr_text : fb); }
-std::string base64_encode_bytes(std::string_view in) {
-    static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out; out.reserve(((in.size() + 2U) / 3U) * 4U);
-    for (std::size_t i = 0; i < in.size(); i += 3U) {
-        const std::uint32_t a = static_cast<unsigned char>(in[i]);
-        const std::uint32_t b = (i + 1U < in.size()) ? static_cast<unsigned char>(in[i + 1U]) : 0U;
-        const std::uint32_t c = (i + 2U < in.size()) ? static_cast<unsigned char>(in[i + 2U]) : 0U;
-        const std::uint32_t v = (a << 16U) | (b << 8U) | c;
-        out.push_back(kTab[(v >> 18U) & 63U]); out.push_back(kTab[(v >> 12U) & 63U]);
-        out.push_back((i + 1U < in.size()) ? kTab[(v >> 6U) & 63U] : '=');
-        out.push_back((i + 2U < in.size()) ? kTab[v & 63U] : '=');
-    }
-    return out;
-}
 ports::SshResult exec_priv(ports::ISshTransport& ssh, const ports::SshSpec& spec, std::string_view cmd, std::string_view stdin_data = {}) {
     if (trim_copy(spec.user) == "root") return ssh.exec(spec, cmd, stdin_data);
     if (!spec.password.empty() && stdin_data.empty()) {
-        return ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(cmd) + "; else sudo -S -p '' sh -c " + shell_quote(cmd) + "; fi", spec.password + "\n");
+        std::string pw = spec.password + "\n";
+        auto r = ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(cmd) + "; else sudo -S -p '' sh -c " + shell_quote(cmd) + "; fi", pw);
+        gateway::secure_clear(pw); return r;
     }
     if (!spec.password.empty()) {
-        const std::string b64 = base64_encode_bytes(stdin_data);
-        const std::string wrapped = "printf '%s' " + shell_quote(b64) + " | base64 -d | sh -c " + shell_quote(cmd);
-        return ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then " + wrapped + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(wrapped) + "; else sudo -S -p '' sh -c " + shell_quote(wrapped) + "; fi", spec.password + "\n");
+        std::string combined = spec.password + "\n" + std::string(stdin_data);
+        const std::string wrapped = "IFS= read -r _awg_pw; if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(cmd) + "; else { printf '%s\\n' \"$_awg_pw\"; cat; } | sudo -S -p '' sh -c " + shell_quote(cmd) + "; fi";
+        auto r = ssh.exec(spec, wrapped, combined);
+        gateway::secure_clear(combined); return r;
     }
     return ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; else sudo -n sh -c " + shell_quote(cmd) + "; fi", stdin_data);
 }
@@ -170,8 +159,8 @@ std::string build_start_sh(std::string_view subnet, std::string_view conf, std::
 }  // namespace
 
 std::string build_cve_2026_98432_rule_sh() {
-    return "_kv=$(uname -r | cut -d- -f1); _fix=''; case \"$_kv\" in 5.10.*) _fix='5.10.272' ;; 6.1.*) _fix='6.1.190' ;; 6.6.*) _fix='6.6.159' ;; 6.12.*) _fix='6.12.113' ;; 6.18.*) _fix='6.18.56' ;; 7.2.*) _fix='7.2.10' ;; esac; "
-           "_apply=0; if [ -n \"$_fix\" ]; then [ \"${_kv##*.}\" -lt \"${_fix##*.}\" ] 2>/dev/null && _apply=1; else _maj=${_kv%%.*}; _r=${_kv#*.}; _min=${_r%%.*}; [ \"${_maj:-0}\" -lt 7 ] 2>/dev/null && _apply=1; [ \"${_maj:-0}\" -eq 7 ] && [ \"${_min:-0}\" -lt 2 ] 2>/dev/null && _apply=1; fi; "
+    return "_kv=$(uname -r | sed 's/[^0-9.].*//'); _fix=''; case \"$_kv\" in 5.10.*) _fix='5.10.272' ;; 6.1.*) _fix='6.1.190' ;; 6.6.*) _fix='6.6.159' ;; 6.12.*) _fix='6.12.113' ;; 6.18.*) _fix='6.18.56' ;; 7.2.*) _fix='7.2.10' ;; esac; "
+           "_apply=0; if [ -n \"$_fix\" ]; then _p=$(printf '%s' \"$_kv\" | cut -d. -f3); [ \"${_p:-0}\" -lt \"${_fix##*.}\" ] 2>/dev/null && _apply=1; else _maj=${_kv%%.*}; _r=${_kv#*.}; _min=${_r%%.*}; [ \"${_maj:-0}\" -lt 7 ] 2>/dev/null && _apply=1; [ \"${_maj:-0}\" -eq 7 ] && [ \"${_min:-0}\" -lt 2 ] 2>/dev/null && _apply=1; fi; "
            "if [ \"$_apply\" -eq 1 ] && command -v iptables >/dev/null 2>&1; then iptables -t raw -C PREROUTING -p tcp -m u32 --u32 \"0>>24&0xF=6:15\" -j DROP -m comment --comment cve-2026-98432 2>/dev/null || iptables -t raw -I PREROUTING -p tcp -m u32 --u32 \"0>>24&0xF=6:15\" -j DROP -m comment --comment cve-2026-98432 2>/dev/null || true; fi";
 }
 CpsParameters make_cps_preset(AwgVersion version, CpsPreset preset) {
@@ -316,7 +305,8 @@ DeployResult ServerDeployer::deploy_fresh(const ports::SshSpec& spec, const Depl
         return {false, "Failed host/DNS setup", err_of(r1, "prep failed"), {}, r1.host_key_sha256, r1.host_key_changed, r1.needs_trust_confirm};
     }
     std::string psk = gateway::generate_psk_b64();
-    std::string srv_conf = build_server_conf(eff, kp.private_b64), inner = "umask 077; cd /opt/amnezia/awg; cat > " + cf + "; awk -F' = ' '/^PrivateKey = /{print $2; exit}' " + cf + " > wireguard_server_private_key.key; printf '%s\\n' " + shell_quote(kp.public_b64) + " > wireguard_server_public_key.key; printf '%s\\n' " + shell_quote(psk) + " > wireguard_psk.key; cp wireguard_server_public_key.key server.pub; printf '[]\\n' > clientsTable; chmod 600 wireguard_server_private_key.key wireguard_psk.key clientsTable " + cf + "; chmod 644 server.pub wireguard_server_public_key.key";
+    std::string srv_conf = build_server_conf(eff, kp.private_b64), inner = "umask 077; cd /opt/amnezia/awg; IFS= read -r _psk; printf '%s\\n' \"$_psk\" > wireguard_psk.key; unset _psk; cat > " + cf + "; awk -F' = ' '/^PrivateKey = /{print $2; exit}' " + cf + " > wireguard_server_private_key.key; printf '%s\\n' " + shell_quote(kp.public_b64) + " > wireguard_server_public_key.key; cp wireguard_server_public_key.key server.pub; printf '[]\\n' > clientsTable; chmod 600 wireguard_server_private_key.key wireguard_psk.key clientsTable " + cf + "; chmod 644 server.pub wireguard_server_public_key.key";
+    std::string stdin_payload = psk + "\n" + srv_conf;
     gateway::secure_clear(psk);
     std::ostringstream dep;
     dep << "set -e; printf 'FROM %s\\nRUN apk add --no-cache bash dumb-init iptables iproute2\\nRUN mkdir -p /opt/amnezia/awg && chmod 700 /opt/amnezia /opt/amnezia/awg\\nCOPY start.sh /opt/amnezia/start.sh\\nRUN chmod 0755 /opt/amnezia/start.sh\\nENTRYPOINT [\"dumb-init\", \"/opt/amnezia/start.sh\"]\\n' " << shell_quote(eff.awg_base_image) << " > " << shell_quote(bdir + "/Dockerfile") << "; cat > " << shell_quote(bdir + "/start.sh") << " <<'__AWG_START__'\n" << build_start_sh(eff.subnet_cidr, cf, iface) << "__AWG_START__\nchmod 0755 " << shell_quote(bdir + "/start.sh") << "; "
@@ -325,8 +315,8 @@ DeployResult ServerDeployer::deploy_fresh(const ports::SshSpec& spec, const Depl
         << "docker run -d --log-driver none --restart always --cap-add=NET_ADMIN --cap-add=SYS_MODULE --device=/dev/net/tun --sysctl net.ipv4.conf.all.src_valid_mark=1 $_FWD_OPT -p " << eff.listen_port << ":" << eff.listen_port << "/udp -v /lib/modules:/lib/modules:ro --name " << shell_quote(eff.container_name) << " " << shell_quote(eff.container_name) << "; "
         << "docker network connect amnezia-dns-net " << shell_quote(eff.container_name) << "; docker exec -i " << shell_quote(eff.container_name) << " sh -c " << shell_quote(inner) << "; docker restart " << shell_quote(eff.container_name) << " >/dev/null; "
         << "docker exec " << shell_quote(eff.container_name) << " sh -c 'T=awg; command -v awg >/dev/null 2>&1 || T=wg; for n in 1 2 3 4 5; do \"$T\" show " << iface << " listen-port >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'";
-    const auto r2 = exec_priv(ssh_, spec, dep.str(), srv_conf);
-    gateway::secure_clear(srv_conf); gateway::secure_clear(kp.private_b64);
+    const auto r2 = exec_priv(ssh_, spec, dep.str(), stdin_payload);
+    gateway::secure_clear(stdin_payload); gateway::secure_clear(srv_conf); gateway::secure_clear(kp.private_b64);
     if (!ok_res(r2)) return {false, "Failed to deploy " + eff.container_name, err_of(r2, "deploy failed"), {}, r2.host_key_sha256, r2.host_key_changed, r2.needs_trust_confirm};
     return {true, eff.container_name + " deployed and verified running", r2.stdout_text, kp.public_b64, r2.host_key_sha256.empty() ? r1.host_key_sha256 : r2.host_key_sha256, false, false};
 }

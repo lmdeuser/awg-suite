@@ -46,14 +46,18 @@ class GatewayTransport private constructor(
             val handle = AwgCoreBridge.nativeGatewayCreate(config.toAbiJson(), netHandle)
             require(handle != 0L) { "Invalid Gateway transport config or protector" }
             try {
-                store?.getSecret(GatewaySecretKind.PROXY_STATE)?.let { state ->
-                    try {
-                        val json = String(state)
-                        check(AwgCoreBridge.nativeGatewayImportState(handle, json) == 0) {
-                            "Invalid encrypted Gateway proxy state"
+                if (store != null) {
+                    val state = runCatching { store.getSecret(GatewaySecretKind.PROXY_STATE) }.getOrElse {
+                        runCatching { store.deleteSecret(GatewaySecretKind.PROXY_STATE) }
+                        null
+                    }
+                    if (state != null) {
+                        val imported = try {
+                            AwgCoreBridge.nativeGatewayImportState(handle, String(state)) == 0
+                        } finally {
+                            state.fill(0)
                         }
-                    } finally {
-                        state.fill(0)
+                        if (!imported) runCatching { store.deleteSecret(GatewaySecretKind.PROXY_STATE) }
                     }
                 }
                 return GatewayTransport(handle, store)

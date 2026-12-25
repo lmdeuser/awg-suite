@@ -66,21 +66,31 @@ class SubscriptionSwitchController(
         } else {
             protocol
         }
-        return when (
-            val cfg = client.fetchConfig(
+        val cfg = try {
+            client.fetchConfig(
                 code,
                 protocol,
                 captcha,
                 isConnectEvent = true,
                 availableProtocols = protocols,
             )
-        ) {
-            is ConfigCaptchaRequired -> SwitchResult.CaptchaRequired(cfg.challenge)
+        } catch (t: Throwable) {
+            if (geoEnabled && geoResult?.applied == true) geoBinder?.unbind()
+            throw t
+        }
+        return when (cfg) {
+            is ConfigCaptchaRequired -> {
+                if (geoEnabled && geoResult?.applied == true) geoBinder?.unbind()
+                SwitchResult.CaptchaRequired(cfg.challenge)
+            }
             is ConfigFailure -> {
                 if (geoEnabled && geoResult?.applied == true) geoBinder?.unbind()
                 SwitchResult.Failed(cfg.message.ifEmpty { cfg.kind.name }, geoResult)
             }
-            ConfigNotNeeded -> SwitchResult.Failed("config_not_needed", geoResult)
+            ConfigNotNeeded -> {
+                if (geoEnabled && geoResult?.applied == true) geoBinder?.unbind()
+                SwitchResult.Failed("config_not_needed", geoResult)
+            }
             is ConfigSuccess -> {
                 val effectiveConfig = cfg.rawConfig.ifBlank { cfg.uapiConfig }
                 if (!applyTunnelConfig(code, effectiveConfig)) {

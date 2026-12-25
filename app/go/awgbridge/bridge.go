@@ -17,7 +17,6 @@ import "C"
 
 import (
 	"bytes"
-	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -29,21 +28,14 @@ import (
 )
 
 const (
-	bridgeABIVersion   int32 = 1
-	bridgeMemLimit           = 24 << 20
-	bridgeMemLimitArm        = 12 << 20
-	bridgeGCPercent          = 50
-	bridgeGCPercentArm       = 35
+	bridgeABIVersion int32 = 1
+	bridgeMemLimit         = 24 << 20
+	bridgeGCPercent        = 50
 )
 
 func init() {
-	if runtime.GOARCH == "arm" {
-		debug.SetMemoryLimit(bridgeMemLimitArm)
-		debug.SetGCPercent(bridgeGCPercentArm)
-	} else {
-		debug.SetMemoryLimit(bridgeMemLimit)
-		debug.SetGCPercent(bridgeGCPercent)
-	}
+	debug.SetMemoryLimit(bridgeMemLimit)
+	debug.SetGCPercent(bridgeGCPercent)
 }
 
 func abiVersion() int32   { return bridgeABIVersion }
@@ -87,6 +79,9 @@ func getSession(handle int64) *awgSession {
 }
 
 func awgCreate(mtu int, protect ProtectFunc) int64 {
+	if protect == nil {
+		return 0
+	}
 	if mtu <= 0 {
 		mtu = 1280
 	}
@@ -213,6 +208,9 @@ func awgClose(handle int64) {
 //export awgbridge_awg_create
 func awgbridge_awg_create(mtu C.int32_t, protectFn unsafe.Pointer, protectCtx unsafe.Pointer) C.int64_t {
 	defer func() { _ = recover() }()
+	if protectFn == nil {
+		return 0
+	}
 	protect := func(fd int) bool {
 		return C.awg_invoke_protect(protectFn, protectCtx, C.int(fd)) != 0
 	}

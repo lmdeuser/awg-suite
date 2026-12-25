@@ -270,4 +270,54 @@ TEST(TunBridgeTest, RejectsFirstAndSubsequentIpv4Fragments) {
     EXPECT_EQ(bridge.stats().dropped_malformed, 2U);
     EXPECT_EQ(res.calls, 1);
 }
+
+TEST(TunBridgeTest, DirectTcpHalfCloseDisablesWantReadAndAsyncTcpDnsSurvivesClientFin) {
+    int tcp_srv = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    ASSERT_GE(tcp_srv, 0);
+    sockaddr_in sa{}; sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(::bind(tcp_srv, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)), 0);
+    ASSERT_EQ(::listen(tcp_srv, 4), 0);
+    socklen_t sl = sizeof(sa); ::getsockname(tcp_srv, reinterpret_cast<sockaddr*>(&sa), &sl);
+    const std::uint16_t tp = ntohs(sa.sin_port);
+
+    struct DeferredRes final : ports::IAsyncResolver {
+        WireCb pending; std::vector<std::uint8_t> last_q;
+        bool resolve_wire_async(std::span<const std::uint8_t> q, WireCb cb) noexcept override {
+            last_q.assign(q.begin(), q.end()); pending = std::move(cb); return true;
+        }
+    } dres;
+    ports::NetstackConfig cfg{};
+    TestDecider dec; dec.dir = ports::Direction::Direct;
+    TestSink tun_sink, vpn_sink; TestProtect prot; net::MssClamper mss;
+    netstack::TunBridge bridge(cfg, dec, tun_sink, vpn_sink, prot, mss, dres);
+
+    bridge.on_tun_packet(make_tcp_v4(0x0AFF0002u, 55001, 0x7F000001u, tp, 1000, 0, 0x02U, 1240, {}));
+    int cli = -1;
+    for (int i = 0; i < 20 && cli < 0; ++i) {
+        bridge.poll_timers();
+        cli = ::accept4(tcp_srv, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (cli < 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_GE(cli, 0);
+    ::shutdown(cli, SHUT_WR);
+    for (int i = 0; i < 5; ++i) { bridge.poll_timers(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    std::vector<netstack::PollFdEntry> fds; bridge.collect_poll_fds(fds);
+    for (const auto& e : fds) EXPECT_FALSE(e.want_read) << "EOF socket still polling POLLIN";
+    ::close(cli); ::close(tcp_srv);
+
+    tun_sink.pkts.clear();
+    bridge.on_tun_packet(make_tcp_v4(0x0AFF0002u, 55002, 0x0AFF0001u, 53, 5000, 0, 0x02U, 1240, {}));
+    ASSERT_FALSE(tun_sink.pkts.empty());
+    const std::uint32_t sseq = rd32(tun_sink.pkts.back(), 24) + 1U;
+    bridge.on_tun_packet(make_tcp_v4(0x0AFF0002u, 55002, 0x0AFF0001u, 53, 5001, sseq, 0x10U, 0, {}));
+    const std::array<std::uint8_t, 14> framed{0, 12, 0xCA, 0xFE, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0};
+    bridge.on_tun_packet(make_tcp_v4(0x0AFF0002u, 55002, 0x0AFF0001u, 53, 5001, sseq, 0x18U, 0, framed));
+    bridge.on_tun_packet(make_tcp_v4(0x0AFF0002u, 55002, 0x0AFF0001u, 53, 5015, sseq, 0x11U, 0, {}));
+    ASSERT_TRUE(static_cast<bool>(dres.pending));
+    std::vector<std::uint8_t> rep = dres.last_q; rep[2] = 0x81U; rep[3] = 0x80U;
+    dres.pending(std::move(rep));
+    bool got_rep = false;
+    for (const auto& p : tun_sink.pkts) if (p.size() >= 54 && p[42] == 0xCA && p[43] == 0xFE) got_rep = true;
+    EXPECT_TRUE(got_rep);
+}
 }  // namespace

@@ -113,6 +113,27 @@ type gatewayClient struct {
 	closeDone chan struct{}
 }
 
+func (t *gatewayDialTracker) protectedControlContext(protect ProtectFunc) func(context.Context, string, string, syscall.RawConn) error {
+	return func(ctx context.Context, _, _ string, raw syscall.RawConn) error {
+		ctlCtx, id, cancel, err := t.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer t.end(id, cancel)
+		if err := ctlCtx.Err(); err != nil {
+			return err
+		}
+		protected := false
+		if err := raw.Control(func(fd uintptr) { protected = protect(int(fd)) }); err != nil {
+			return err
+		}
+		if !protected {
+			return errProtectDenied
+		}
+		return nil
+	}
+}
+
 func newGatewayClient(cfg gateway.Config, protect ProtectFunc) (*gatewayClient, error) {
 	return newGatewayClientWithDial(cfg, protect, nil)
 }
@@ -121,22 +142,13 @@ func newGatewayClientWithDial(cfg gateway.Config, protect ProtectFunc, inject fu
 	if protect == nil {
 		return nil, errProtectDenied
 	}
+	tracker := newGatewayDialTracker()
 	dial := inject
 	if dial == nil {
 		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-		dialer.Control = func(_, _ string, raw syscall.RawConn) error {
-			protected := false
-			if err := raw.Control(func(fd uintptr) { protected = protect(int(fd)) }); err != nil {
-				return err
-			}
-			if !protected {
-				return errProtectDenied
-			}
-			return nil
-		}
+		dialer.ControlContext = tracker.protectedControlContext(protect)
 		dial = dialer.DialContext
 	}
-	tracker := newGatewayDialTracker()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {

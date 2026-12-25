@@ -28,6 +28,7 @@ class HourlyBlockChartView(context: Context) : View(context) {
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 9.5f, context.resources.displayMetrics)
     }
     private val barRect = RectF()
+    init { isForceDarkAllowed = false }
 
     fun setHourlyBlocked(hourly: List<Long>) {
         val next = List(24) { idx -> hourly.getOrElse(idx) { 0L }.coerceAtLeast(0L) }

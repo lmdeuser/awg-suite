@@ -70,12 +70,15 @@ class ResolverRuntimeTest {
         assertEquals("system", st.pinning); assertEquals("enforcing", st.dnssec)
 
         val caPath = File(tempDir.toFile(), "ca.pem").absolutePath
+        backend.testReplyJson = "{\"ok\":true,\"rcode\":0,\"ancount\":1,\"pinning\":\"pinned\",\"dnssec\":\"disabled\",\"protected_fds\":1,\"setsocknetwork_skipped\":false}"
         val probe = ResolverRuntime.queryForTest(
             tempDir.toFile(), rootBytes, "cloudflare.com", 1, 77L, caPath,
             "127.0.0.1@18853#dot-stub.test", backend = backend, fileOps = jvmPosixOps,
         )
         assertEquals("cloudflare.com|1|77|$caPath|127.0.0.1@18853#dot-stub.test", backend.lastQuery)
         assertTrue(probe.contains("\"ok\":true")); assertEquals("pinned", ResolverRuntime.currentCtrlStatus().pinning)
+        assertEquals("enforcing", ResolverRuntime.currentCtrlStatus().dnssec)
+        assertEquals(protector, backend.protector)
 
         ResolverRuntime.stop(backend)
         assertEquals(1, backend.shutdownCount)

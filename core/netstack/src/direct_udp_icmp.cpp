@@ -90,7 +90,7 @@ bool TunBridge::Impl::handle_udp_icmp_fd_event(int fd, bool readable) noexcept {
     if (!readable) return false;
     for (const auto& u : direct_udp) {
         if (!u || u->fd != fd) continue;
-        std::uint8_t buf[2048];
+        std::uint8_t buf[9216];
         for (int k = 0; k < 8; ++k) {
             const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
             if (n <= 0) break;

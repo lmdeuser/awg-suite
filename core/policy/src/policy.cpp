@@ -68,6 +68,16 @@ bool is_public_unicast_v4(std::uint32_t ip) noexcept {
     if ((ip & 0xFFFF0000U) == 0xC0A80000U) return false;  // 192.168.0.0/16
     return true;
 }
+bool overlaps_reserved_v4(std::uint32_t first, std::uint32_t last) noexcept {
+    static constexpr IpInterval kRes[] = {
+        {0x00000000U, 0x00FFFFFFU}, {0x0A000000U, 0x0AFFFFFFU}, {0x64400000U, 0x647FFFFFU},
+        {0x7F000000U, 0x7FFFFFFFU}, {0xA9FE0000U, 0xA9FEFFFFU}, {0xAC100000U, 0xAC1FFFFFU},
+        {0xC0000000U, 0xC00000FFU}, {0xC0000200U, 0xC00002FFU}, {0xC0A80000U, 0xC0A8FFFFU},
+        {0xC6120000U, 0xC613FFFFU}, {0xC6336400U, 0xC63364FFU}, {0xCB007100U, 0xCB0071FFU},
+        {0xE0000000U, 0xFFFFFFFFU},
+    };
+    return std::any_of(std::begin(kRes), std::end(kRes), [&](IpInterval r) { return first <= r.last && last >= r.first; });
+}
 bool is_ru_tld(std::string_view lower) noexcept {
     return suffix(lower, "ru") || suffix(lower, "su") || suffix(lower, "xn--p1ai");
 }
@@ -123,7 +133,7 @@ std::vector<IpInterval> parse_packed_ru_intervals(std::span<const std::uint8_t> 
         const std::uint32_t first = rd_be32(bytes.data() + off);
         const std::uint32_t last = rd_be32(bytes.data() + off + 4U);
         if (first > last || !is_public_unicast_v4(first) || !is_public_unicast_v4(last)) continue;
-        if ((last - first) > 0x00FFFFFFU) continue;  // Reject broader than /8.
+        if ((last - first) > 0x00FFFFFFU || overlaps_reserved_v4(first, last)) continue;
         raw.push_back({first, last});
     }
     auto merged = coalesce_intervals(std::move(raw));
@@ -142,8 +152,11 @@ void Rules::learn(std::string_view qname, std::uint32_t ip) {
         }
     }
     if (match) {
-        auto& ips = match->direction == Direction::Vpn ? vpn_ips : direct_ips;
-        if (!hit(ips, ip)) ips.push_back(ip);
+        if (match->direction == Direction::Vpn || match->direction == Direction::Direct) {
+            auto& ips = match->direction == Direction::Vpn ? vpn_ips : direct_ips;
+            std::erase(match->direction == Direction::Vpn ? direct_ips : vpn_ips, ip);
+            if (!hit(ips, ip)) ips.push_back(ip);
+        }
     } else if (ru_tld_bypass && is_ru_tld(lower) && public_non_cdn(ip) && !hit(ru_ips, ip)) {
         ru_ips.push_back(ip);
     } else if (ru_tld_bypass && public_non_cdn(ip) &&

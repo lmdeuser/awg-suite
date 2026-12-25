@@ -63,7 +63,7 @@ class SubscriptionUiStore(
     fun setActiveCountryCode(code: String?) = kv.putString(KEY_ACTIVE_COUNTRY, code?.trim()?.takeIf { it.isNotEmpty() })
     fun activeProtocol(): String? = kv.getString(KEY_ACTIVE_PROTOCOL)?.trim()?.takeIf { it.isNotEmpty() }
     fun setActiveProtocol(proto: String?) = kv.putString(KEY_ACTIVE_PROTOCOL, proto?.trim()?.takeIf { it.isNotEmpty() })
-    fun isFakeGpsEnabled(): Boolean = kv.getString(KEY_FAKE_GPS)?.let { it == "true" } ?: true
+    fun isFakeGpsEnabled(): Boolean = kv.getString(KEY_FAKE_GPS)?.let { it == "true" } ?: false
     fun setFakeGpsEnabled(enabled: Boolean) = kv.putString(KEY_FAKE_GPS, if (enabled) "true" else "false")
 
     fun installationUuid(): String {

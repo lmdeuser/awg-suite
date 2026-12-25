@@ -27,28 +27,18 @@ std::vector<std::string> split_lines(const std::string& text) { std::vector<std:
 std::string shell_quote(std::string_view s) { std::string out = "'"; for (char c : s) { if (c == '\'') out += "'\\''"; else out.push_back(c); } out.push_back('\''); return out; }
 bool ok_res(const ports::SshResult& r) noexcept { return r.ok && r.exit_code == 0 && r.error.empty(); }
 std::string err_of(const ports::SshResult& r, const char* fb) { return !r.error.empty() ? r.error : (!r.stderr_text.empty() ? r.stderr_text : fb); }
-std::string b64_enc(std::string_view in) {
-    static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out; out.reserve(((in.size() + 2U) / 3U) * 4U);
-    for (std::size_t i = 0; i < in.size(); i += 3U) {
-        const std::uint32_t a = static_cast<unsigned char>(in[i]);
-        const std::uint32_t b = (i + 1U < in.size()) ? static_cast<unsigned char>(in[i + 1U]) : 0U;
-        const std::uint32_t c = (i + 2U < in.size()) ? static_cast<unsigned char>(in[i + 2U]) : 0U;
-        const std::uint32_t v = (a << 16U) | (b << 8U) | c;
-        out.push_back(kTab[(v >> 18U) & 63U]); out.push_back(kTab[(v >> 12U) & 63U]);
-        out.push_back((i + 1U < in.size()) ? kTab[(v >> 6U) & 63U] : '=');
-        out.push_back((i + 2U < in.size()) ? kTab[v & 63U] : '=');
-    }
-    return out;
-}
 ports::SshResult exec_priv(ports::ISshTransport& ssh, const ports::SshSpec& spec, std::string_view cmd, std::string_view stdin_data = {}) {
     if (trim_copy(spec.user) == "root") return ssh.exec(spec, cmd, stdin_data);
     if (!spec.password.empty() && stdin_data.empty()) {
-        return ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(cmd) + "; else sudo -S -p '' sh -c " + shell_quote(cmd) + "; fi", spec.password + "\n");
+        std::string pw = spec.password + "\n";
+        auto r = ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(cmd) + "; else sudo -S -p '' sh -c " + shell_quote(cmd) + "; fi", pw);
+        gateway::secure_clear(pw); return r;
     }
     if (!spec.password.empty()) {
-        const std::string wrapped = "printf '%s' " + shell_quote(b64_enc(stdin_data)) + " | base64 -d | sh -c " + shell_quote(cmd);
-        return ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then " + wrapped + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(wrapped) + "; else sudo -S -p '' sh -c " + shell_quote(wrapped) + "; fi", spec.password + "\n");
+        std::string combined = spec.password + "\n" + std::string(stdin_data);
+        const std::string wrapped = "IFS= read -r _awg_pw; if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; elif sudo -n true 2>/dev/null; then sudo -n sh -c " + shell_quote(cmd) + "; else { printf '%s\\n' \"$_awg_pw\"; cat; } | sudo -S -p '' sh -c " + shell_quote(cmd) + "; fi";
+        auto r = ssh.exec(spec, wrapped, combined);
+        gateway::secure_clear(combined); return r;
     }
     return ssh.exec(spec, "if [ \"$(id -u)\" -eq 0 ]; then sh -c " + shell_quote(cmd) + "; else sudo -n sh -c " + shell_quote(cmd) + "; fi", stdin_data);
 }
@@ -278,18 +268,12 @@ CreatedPeerResult PeerRegistry::create_one_time_peer(const ports::SshSpec& spec,
     if (kp.private_b64.empty() || kp.public_b64.empty()) return {false, "Failed to generate client X25519 keypair", {}, std::nullopt, {}, {}};
     std::string psk = with_preshared_key ? (!snap.srv_psk.empty() ? snap.srv_psk : gateway::generate_psk_b64()) : std::string{}, now_iso = utc_iso_now();
     gateway::secure_clear(snap.srv_psk);
-    std::string next_conf = snap.conf + (!snap.conf.empty() && snap.conf.back() != '\n' ? "\n" : "") + "\n[Peer]\nPublicKey = " + kp.public_b64 + "\n" +
-                            (!psk.empty() ? "PresharedKey = " + psk + "\n" : "") + "AllowedIPs = " + client_ip + "\n";
-    if (const auto tx = commit_tx(ssh_, spec, container_name, snap, next_conf, update_clients_json(snap.clients, kp.public_b64, peer_name, now_iso, false), true); !ok_res(tx)) {
-        gateway::secure_clear(kp.private_b64); gateway::secure_clear(psk);
-        return {false, "Failed to commit peer and sync live tunnel", err_of(tx, "tx failed"), std::nullopt, {}, {}, tx.host_key_sha256.empty() ? snap.host_key_sha256 : tx.host_key_sha256, tx.host_key_changed, tx.needs_trust_confirm};
-    }
     auto srv_parsed = awg::parse_conf(snap.conf, {.kernel_mode = false, .reject_packet_loss_combo = false, .allow_server_hooks = true});
-    if (!srv_parsed.ok) { gateway::secure_clear(kp.private_b64); return {false, "Failed to parse server config: " + srv_parsed.error, {}, std::nullopt, {}, {}}; }
+    if (!srv_parsed.ok) { gateway::secure_clear(kp.private_b64); gateway::secure_clear(psk); return {false, "Failed to parse server config: " + srv_parsed.error, {}, std::nullopt, {}, {}}; }
     gateway::secure_clear(srv_parsed.value.interface.private_key);
     apply_commented_cps_i(snap.conf, srv_parsed.value.interface);
     const auto& si = srv_parsed.value.interface;
-    awg::AwgProfile cp; cp.name = std::string(peer_name); cp.interface = si; cp.interface.private_key = kp.private_b64; cp.interface.listen_port = 0;
+    awg::AwgProfile cp; cp.name = std::string(peer_name); cp.interface = si; cp.interface.private_key = kp.private_b64; cp.interface.listen_port = 0; cp.interface.table.clear(); cp.interface.fwmark.reset();
     if (!cp.interface.mtu) cp.interface.mtu = 1280; cp.interface.addresses = {client_ip}; cp.interface.dns.clear();
     if (snap.dns_up) cp.interface.dns.emplace_back("172.29.172.254");
     else { if (!dns1.empty()) cp.interface.dns.emplace_back(dns1); if (!dns2.empty() && dns2 != dns1) cp.interface.dns.emplace_back(dns2); }
@@ -300,15 +284,22 @@ CreatedPeerResult PeerRegistry::create_one_time_peer(const ports::SshSpec& spec,
     peer.persistent_keepalive = awg::Uint16Range::single(25); cp.peers.push_back(std::move(peer));
 
     std::string conf_text = awg::to_conf(cp), vpn_uri;
-    if (auto p_cli = awg::parse_conf(conf_text); p_cli.ok) {
-        if (auto rec = awg::server_record_from_profile(p_cli.value, peer_name, container_name); rec.ok) {
-            rec.value.user_name.clear(); rec.value.password.clear(); rec.value.auth_method.clear(); rec.value.key_path.clear(); rec.value.proxy_jump.clear(); rec.value.pinned_host_key.clear(); rec.value.port = 0;
-            if (auto uri = awg::export_vpn_uri(rec.value); uri.ok) vpn_uri = std::move(uri.value);
-            for (auto& ct : rec.value.containers) if (ct.awg_profile) gateway::secure_clear(ct.awg_profile->interface.private_key);
-        }
-        gateway::secure_clear(p_cli.value.interface.private_key);
+    auto p_cli = awg::parse_conf(conf_text);
+    if (!p_cli.ok) { gateway::secure_clear(cp.interface.private_key); gateway::secure_clear(kp.private_b64); gateway::secure_clear(psk); return {false, "Failed to build valid client config: " + p_cli.error, {}, std::nullopt, {}, {}}; }
+    if (auto rec = awg::server_record_from_profile(p_cli.value, peer_name, container_name); rec.ok) {
+        rec.value.user_name.clear(); rec.value.password.clear(); rec.value.auth_method.clear(); rec.value.key_path.clear(); rec.value.proxy_jump.clear(); rec.value.pinned_host_key.clear(); rec.value.port = 0;
+        if (auto uri = awg::export_vpn_uri(rec.value); uri.ok) vpn_uri = std::move(uri.value);
+        for (auto& ct : rec.value.containers) if (ct.awg_profile) gateway::secure_clear(ct.awg_profile->interface.private_key);
     }
-    gateway::secure_clear(cp.interface.private_key); gateway::secure_clear(kp.private_b64);
+    gateway::secure_clear(p_cli.value.interface.private_key);
+    gateway::secure_clear(cp.interface.private_key);
+    std::string next_conf = snap.conf + (!snap.conf.empty() && snap.conf.back() != '\n' ? "\n" : "") + "\n[Peer]\nPublicKey = " + kp.public_b64 + "\n" +
+                            (!psk.empty() ? "PresharedKey = " + psk + "\n" : "") + "AllowedIPs = " + client_ip + "\n";
+    if (const auto tx = commit_tx(ssh_, spec, container_name, snap, next_conf, update_clients_json(snap.clients, kp.public_b64, peer_name, now_iso, false), true); !ok_res(tx)) {
+        gateway::secure_clear(kp.private_b64); gateway::secure_clear(psk); gateway::secure_clear(conf_text); gateway::secure_clear(vpn_uri);
+        return {false, "Failed to commit peer and sync live tunnel", err_of(tx, "tx failed"), std::nullopt, {}, {}, tx.host_key_sha256.empty() ? snap.host_key_sha256 : tx.host_key_sha256, tx.host_key_changed, tx.needs_trust_confirm};
+    }
+    gateway::secure_clear(kp.private_b64);
     return {true, {}, {}, PeerEntry{kp.public_b64, std::string(peer_name), now_iso, client_ip, {}, 0, 0, 0, std::move(psk)}, std::move(conf_text), std::move(vpn_uri), snap.host_key_sha256, false, false};
 }
 PeerOpResult PeerRegistry::rename_peer(const ports::SshSpec& spec, std::string_view public_key, std::string_view new_name, std::string_view container_name) {

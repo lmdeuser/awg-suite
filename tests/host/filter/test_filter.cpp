@@ -270,4 +270,15 @@ TEST(DnsFilterTest, FeedShrinkAndValidationGuards) {
     EXPECT_EQ(ok_val.allow_rules, 1U);
     EXPECT_EQ(ok_val.ratio_pct, 50);
 }
+
+TEST(DnsFilterTest, DualStackHostsRewriteReturnsBothFamilies) {
+    DnsFilterEngine engine;
+    ASSERT_TRUE(engine.load_rules("203.0.113.10 dual.example.local\n2001:db8::10 dual.example.local\n"));
+    const auto da = engine.evaluate_query("dual.example.local", 1);
+    const auto daaaa = engine.evaluate_query("dual.example.local", 28);
+    ASSERT_EQ(da.rewrite_rrs.size(), 1U);
+    EXPECT_EQ(da.rewrite_rrs[0].value, "203.0.113.10");
+    ASSERT_EQ(daaaa.rewrite_rrs.size(), 1U);
+    EXPECT_EQ(daaaa.rewrite_rrs[0].value, "2001:db8::10");
+}
 }  // namespace

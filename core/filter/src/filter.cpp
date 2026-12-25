@@ -198,9 +198,11 @@ FilterDecision DnsFilterEngine::evaluate_query(std::string_view qname, std::uint
         if (const auto* info = std::get_if<ag::dns::DnsFilter::AdblockRuleInfo>(&r->content)) {
             out.action = info->props.test(ag::dns::DnsFilter::DARP_EXCEPTION)
                 ? FilterAction::Allow : FilterAction::Block;
-        } else if (const auto* h = std::get_if<ag::dns::DnsFilter::HostsRuleInfo>(&r->content)) {
-            if (is_null_sink_ip(h->ip)) out.action = FilterAction::Block;
-            else {
+        } else if (std::holds_alternative<ag::dns::DnsFilter::HostsRuleInfo>(r->content)) {
+            for (const auto* lr : eff.leftovers) {
+                const auto* h = lr ? std::get_if<ag::dns::DnsFilter::HostsRuleInfo>(&lr->content) : nullptr;
+                if (!h) continue;
+                if (is_null_sink_ip(h->ip)) { out.action = FilterAction::Block; out.rewrite_rrs.clear(); break; }
                 out.action = FilterAction::Rewrite;
                 const std::uint16_t rtype = (h->ip.find(':') != std::string::npos) ? LDNS_RR_TYPE_AAAA : LDNS_RR_TYPE_A;
                 if (qtype == rtype || qtype == 0) out.rewrite_rrs.push_back({rtype, 60U, h->ip});

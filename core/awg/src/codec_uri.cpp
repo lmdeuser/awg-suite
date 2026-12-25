@@ -56,7 +56,7 @@ Result<std::vector<std::uint8_t>> decode_b64_impl(std::string_view text, bool ur
     if (cleaned.empty()) return Result<std::vector<std::uint8_t>>::success({});
     std::size_t pad_count = 0;
     while (!cleaned.empty() && cleaned.back() == '=') { cleaned.pop_back(); ++pad_count; }
-    if (pad_count > 2U || (cleaned.size() % 4U) == 1U) {
+    if (pad_count > 2U || (cleaned.size() % 4U) == 1U || (pad_count > 0U && ((cleaned.size() + pad_count) % 4U) != 0U)) {
         return Result<std::vector<std::uint8_t>>::failure("Invalid Base64 length or padding");
     }
     std::vector<std::uint8_t> out;
@@ -185,8 +185,8 @@ std::string base64url_encode_unpadded(std::span<const std::uint8_t> data) {
 Result<std::vector<std::uint8_t>> base64url_decode(std::string_view text) { return decode_b64_impl(text, true); }
 
 Result<std::vector<std::uint8_t>> qcompress(std::span<const std::uint8_t> data, int level) {
-    if (data.size() > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
-        return Result<std::vector<std::uint8_t>>::failure("qCompress input exceeds 4 GiB");
+    if (data.size() > 64U * 1024U * 1024U) {
+        return Result<std::vector<std::uint8_t>>::failure("qCompress input exceeds 64 MiB");
     }
     const auto orig_len = static_cast<std::uint32_t>(data.size());
     const uLongf bound = compressBound(static_cast<uLong>(data.size()));

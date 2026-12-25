@@ -162,5 +162,6 @@ class HomePanelView(context: Context) : ScrollView(context) {
             }, LinearLayout.LayoutParams(mp, wc))
         }
         dlg.show()
+        AmoledTheme.disableForceDark(dlg)
     }
 }

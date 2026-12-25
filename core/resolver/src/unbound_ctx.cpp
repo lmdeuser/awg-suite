@@ -33,9 +33,9 @@ struct UnboundEventContext::Impl {
     ports::IProtectFd* protect_fd; std::atomic<std::uint64_t> net_handle;
     ub_ctx* ctx{nullptr}; bool slot_acquired{false}, finalized{false};
     std::atomic<std::uint64_t> flushes{0};
-    std::string saved_cfg, saved_dir, saved_ta;
+    std::string saved_cfg, saved_dir, saved_ta, saved_ta_file;
     std::vector<std::pair<std::string, std::string>> saved_opts, saved_zones;
-    std::vector<std::unique_ptr<Slot>> inflight;
+    std::vector<std::shared_ptr<Slot>> inflight;
     Impl(EventLoop& l, CacheProfile p, bool dv6, ProtectMode m, ports::IProtectFd* pf, std::uint64_t nh) noexcept
         : loop(l), profile(p), disable_v6(dv6), mode(m), protect_fd(pf), net_handle(nh) {}
     static int protect_cb(int fd, void* arg) noexcept {
@@ -61,6 +61,7 @@ struct UnboundEventContext::Impl {
         if (!saved_cfg.empty() && !apply_cfg_raw(saved_cfg, saved_dir)) return false;
         for (const auto& [k, v] : saved_opts) if (ub_ctx_set_option(ctx, k.c_str(), v.c_str()) != UB_NOERROR) return false;
         if (!saved_ta.empty() && ub_ctx_add_ta_autr(ctx, saved_ta.c_str()) != UB_NOERROR) return false;
+        if (!saved_ta_file.empty() && ub_ctx_add_ta_file(ctx, saved_ta_file.c_str()) != UB_NOERROR) return false;
         for (const auto& [z, t] : saved_zones) if (ub_ctx_zone_add(ctx, z.c_str(), t.c_str()) != UB_NOERROR) return false;
         finalized = false; return true;
     }
@@ -99,6 +100,11 @@ bool UnboundEventContext::add_ta_autr(std::string_view p) noexcept {
     std::string ps(p); if (ub_ctx_add_ta_autr(impl_->ctx, ps.c_str()) != UB_NOERROR) return false;
     impl_->saved_ta = std::move(ps); return true;
 }
+bool UnboundEventContext::add_ta_file(std::string_view p) noexcept {
+    if (!ok() || !impl_->loop.on_loop_thread()) return false;
+    std::string ps(p); if (ub_ctx_add_ta_file(impl_->ctx, ps.c_str()) != UB_NOERROR) return false;
+    impl_->saved_ta_file = std::move(ps); return true;
+}
 bool UnboundEventContext::configure_from_text(std::string_view cfg, std::string_view dir) noexcept {
     if (!ok() || !impl_->loop.on_loop_thread() || impl_->finalized || !impl_->apply_cfg_raw(cfg, dir)) return false;
     impl_->saved_cfg = std::string(cfg); impl_->saved_dir = std::string(dir); return true;
@@ -106,13 +112,13 @@ bool UnboundEventContext::configure_from_text(std::string_view cfg, std::string_
 bool UnboundEventContext::resolve_event(std::string_view qname, int rrtype, int rrclass, ResolveCallback cb) noexcept {
     if (!ok() || !impl_->loop.on_loop_thread() || qname.empty()) return false;
     auto pin = impl_; pin->finalized = true;
-    auto slot = std::make_unique<Impl::Slot>(); slot->owner = pin.get(); slot->cb = std::move(cb); slot->in_call = true;
-    Impl::Slot* raw = slot.get(); pin->inflight.push_back(std::move(slot));
+    auto slot = std::make_shared<Impl::Slot>(); slot->owner = pin.get(); slot->cb = std::move(cb); slot->in_call = true;
+    pin->inflight.push_back(slot);
     std::string name(qname); int async_id = 0;
-    const int rc = ub_resolve_event(pin->ctx, name.c_str(), rrtype, rrclass, raw, &Impl::on_ub_event, &async_id);
-    raw->in_call = false;
-    if (rc != UB_NOERROR || raw->done) { const bool was_done = raw->done; auto& v = pin->inflight; v.erase(std::remove_if(v.begin(), v.end(), [&](const auto& p) { return p.get() == raw; }), v.end()); return rc == UB_NOERROR && was_done; }
-    raw->async_id = async_id; return true;
+    const int rc = ub_resolve_event(pin->ctx, name.c_str(), rrtype, rrclass, slot.get(), &Impl::on_ub_event, &async_id);
+    slot->in_call = false;
+    if (rc != UB_NOERROR || slot->done) { const bool was_done = slot->done; auto& v = pin->inflight; v.erase(std::remove_if(v.begin(), v.end(), [&](const auto& p) { return p.get() == slot.get(); }), v.end()); return rc == UB_NOERROR && was_done; }
+    slot->async_id = async_id; return true;
 }
 bool UnboundEventContext::flush_negative() noexcept {
     if (!ok() || !impl_->loop.on_loop_thread() || !impl_->finalized || !impl_->ctx) return false;
@@ -120,11 +126,11 @@ bool UnboundEventContext::flush_negative() noexcept {
     impl_->inflight.clear();
     for (const auto& s : old_inflight) if (s->async_id != 0) (void)ub_cancel(impl_->ctx, s->async_id);
     ub_ctx_delete(impl_->ctx); impl_->ctx = nullptr;
-    for (auto& s : old_inflight) if (s->cb && !s->done) s->cb(ResolveResult{2, {}, 0, "flushed", false});
-    if (!impl_->init_ctx()) { impl_->destroy_ctx(); return false; }
-    impl_->finalized = true;
-    impl_->flushes.fetch_add(1, std::memory_order_relaxed);
-    return true;
+    const bool reinit_ok = impl_->init_ctx();
+    if (reinit_ok) { impl_->finalized = true; impl_->flushes.fetch_add(1, std::memory_order_relaxed); }
+    else impl_->destroy_ctx();
+    for (auto& s : old_inflight) if (s->cb && !s->done) { auto cb = std::move(s->cb); s->done = true; cb(ResolveResult{2, {}, 0, "flushed", false}); }
+    return reinit_ok;
 }
 bool UnboundEventContext::flush_infra_all() noexcept { return flush_negative(); }
 void UnboundEventContext::set_net_handle(std::uint64_t net_handle) noexcept {

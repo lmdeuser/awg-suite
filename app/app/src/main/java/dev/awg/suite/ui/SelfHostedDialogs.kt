@@ -43,6 +43,7 @@ object SelfHostedDialogs {
         }
         return AlertDialog.Builder(c).setView(wrap).create().apply {
             show()
+            AmoledTheme.disableForceDark(this)
             window?.setBackgroundDrawable(AmoledTheme.cardDrawable(c, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
         }
     }
@@ -137,12 +138,12 @@ object SelfHostedDialogs {
                 main.post {
                     if (!dlg.isShowing) return@post; prog.visibility = View.GONE
                     if (res.hostKeyChanged && res.sshFingerprint.isNotEmpty()) {
-                        AlertDialog.Builder(ctx).setTitle(R.string.ssh_host_key_changed_title).setMessage(ctx.getString(R.string.ssh_host_key_changed_msg, sp.host, res.sshFingerprint))
-                            .setPositiveButton(R.string.ssh_retrust) { _, _ -> fpIn.setText(res.sshFingerprint); execOp(mode, res.sshFingerprint) }.setNegativeButton(R.string.common_close, null).show(); return@post
+                        AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setTitle(R.string.ssh_host_key_changed_title).setMessage(ctx.getString(R.string.ssh_host_key_changed_msg, sp.host, res.sshFingerprint))
+                            .setPositiveButton(R.string.ssh_retrust) { _, _ -> fpIn.setText(res.sshFingerprint); execOp(mode, res.sshFingerprint) }.setNegativeButton(R.string.common_close, null).show()); return@post
                     }
                     if (res.needsTrustConfirm && res.sshFingerprint.isNotEmpty()) {
-                        AlertDialog.Builder(ctx).setTitle(R.string.ssh_trust_host_title).setMessage(ctx.getString(R.string.ssh_trust_host_msg, sp.host, res.sshFingerprint))
-                            .setPositiveButton(R.string.captcha_submit) { _, _ -> fpIn.setText(res.sshFingerprint); execOp(mode, res.sshFingerprint) }.setNegativeButton(R.string.common_cancel, null).show(); return@post
+                        AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setTitle(R.string.ssh_trust_host_title).setMessage(ctx.getString(R.string.ssh_trust_host_msg, sp.host, res.sshFingerprint))
+                            .setPositiveButton(R.string.captcha_submit) { _, _ -> fpIn.setText(res.sshFingerprint); execOp(mode, res.sshFingerprint) }.setNegativeButton(R.string.common_cancel, null).show()); return@post
                     }
                     if (!res.ok) { statusTv.setTextColor(AmoledTheme.RED_ERROR); statusTv.text = ctx.getString(R.string.ssh_status_failed, res.error); return@post }
                     statusTv.setTextColor(AmoledTheme.MINT)
@@ -195,7 +196,7 @@ object SelfHostedDialogs {
                     }, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(ctx, 6f) })
                 }
                 addView(btn(ctx, R.string.premium_mgr_show_qr) { PremiumKeySheet.showQrDialog(ctx, payload) }, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(ctx, 6f) })
-                addView(btn(ctx, R.string.peers_share) { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, payload), ctx.getString(R.string.peers_share))) }, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(ctx, 6f) })
+                addView(btn(ctx, R.string.peers_share) { runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, payload), ctx.getString(R.string.peers_share))) } }, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(ctx, 6f) })
                 addView(btn(ctx, R.string.peers_connect_phone, accent = true) {
                     oneDlg.dismiss(); dlg.dismiss()
                     onConnectClientConf("AWG_BIND_ID:${serverItem.id}\n${cRes.rawConf.ifBlank { cRes.vpnUri }}")
@@ -221,21 +222,21 @@ object SelfHostedDialogs {
                                 orientation = LinearLayout.HORIZONTAL
                                 addView(btn(ctx, R.string.peers_rename) {
                                     val rnIn = input(ctx, R.string.peers_name_hint, p.clientName)
-                                    AlertDialog.Builder(ctx).setTitle(R.string.peers_rename).setView(rnIn).setPositiveButton(R.string.peers_rename) { _, _ ->
+                                    AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setTitle(R.string.peers_rename).setView(rnIn).setPositiveButton(R.string.peers_rename) { _, _ ->
                                         val nn = rnIn.text.toString().trim(); if (nn.isNotEmpty()) executor.execute {
                                             val r = MyServersLogic.parseSimpleOpResponse(runOp(MyServersLogic.buildRenamePeerRequest(sp, p.clientId, nn)))
                                             main.post { if (!r.ok) { statusTv.setTextColor(AmoledTheme.RED_ERROR); statusTv.text = r.error } else reload() }
                                         }
-                                    }.setNegativeButton(R.string.common_cancel, null).show()
+                                    }.setNegativeButton(R.string.common_cancel, null).show())
                                 }, LinearLayout.LayoutParams(0, wc, 1f))
                                 addView(Space(ctx), LinearLayout.LayoutParams(dp(ctx, 6f), 1))
                                 addView(btn(ctx, R.string.peers_revoke, fg = AmoledTheme.RED_ERROR) {
-                                    AlertDialog.Builder(ctx).setMessage(ctx.getString(R.string.peers_revoke_confirm, p.clientName)).setPositiveButton(R.string.peers_revoke) { _, _ ->
+                                    AmoledTheme.disableForceDark(AlertDialog.Builder(ctx).setMessage(ctx.getString(R.string.peers_revoke_confirm, p.clientName)).setPositiveButton(R.string.peers_revoke) { _, _ ->
                                         executor.execute {
                                             val r = MyServersLogic.parseSimpleOpResponse(runOp(MyServersLogic.buildRevokePeerRequest(sp, p.clientId)))
                                             main.post { if (!r.ok) { statusTv.setTextColor(AmoledTheme.RED_ERROR); statusTv.text = r.error } else reload() }
                                         }
-                                    }.setNegativeButton(R.string.common_cancel, null).show()
+                                    }.setNegativeButton(R.string.common_cancel, null).show())
                                 }, LinearLayout.LayoutParams(0, wc, 1f))
                             }, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(ctx, 6f) })
                         }

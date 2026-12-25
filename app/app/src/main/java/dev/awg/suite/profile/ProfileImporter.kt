@@ -73,7 +73,7 @@ class ProfileImporter internal constructor(
         return peers
     }
 
-    fun open(id: String): String? = read(fileName(id))?.let { open(id, it) }
+    fun open(id: String): String? = synchronized(keyLock) { read(fileName(id)) }?.let { open(id, it) }
     fun open(id: String, envelope: ByteArray): String = decryptString(fileName(id), envelope)
     fun listSavedIds(): List<String> = synchronized(keyLock) {
         listNames().mapNotNull { PROFILE_FILE_RE.matchEntire(it)?.groupValues?.get(1) }.distinct().sorted()

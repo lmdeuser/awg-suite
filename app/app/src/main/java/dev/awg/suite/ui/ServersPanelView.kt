@@ -96,6 +96,9 @@ class ServersPanelView(context: Context) : LinearLayout(context) {
     private var hasSubscription: Boolean = false; private var subLabel: String = ""
     private val bgExec by lazy { Executors.newSingleThreadExecutor() }
     private var currentQuery: String = ""; private var updatingQuery: Boolean = false
+    private var lastRenderKey: Any? = null
+
+    fun shutdown() { bgExec.shutdownNow() }
     private val mp = ViewGroup.LayoutParams.MATCH_PARENT; private val wc = ViewGroup.LayoutParams.WRAP_CONTENT
     private fun dp(v: Float): Int = AmoledTheme.dp(context, v)
     private fun txt(size: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
@@ -171,6 +174,9 @@ class ServersPanelView(context: Context) : LinearLayout(context) {
         hasSubscription = hasSub; subLabel = label; renderRows()
     }
     private fun renderRows() {
+        val key = listOf(currentTab, currentQuery, activeCode, activeMyId, hasSubscription, subLabel, favCodes, allServers, myServers)
+        if (key == lastRenderKey && listContainer.childCount > 0) return
+        lastRenderKey = key
         listContainer.removeAllViews()
         if (currentTab == ServerFilterTab.MINE) { renderMyRows(); return }
         if (hasSubscription && currentTab == ServerFilterTab.ALL) {
@@ -259,9 +265,9 @@ class ServersPanelView(context: Context) : LinearLayout(context) {
                         addView(Space(context), LayoutParams(dp(8f), 1))
                     }
                     addView(actionBtn(R.string.servers_my_delete, fg = AmoledTheme.RED_ERROR) {
-                        android.app.AlertDialog.Builder(context).setMessage(context.getString(R.string.servers_my_delete_confirm, item.label))
+                        AmoledTheme.disableForceDark(android.app.AlertDialog.Builder(context).setMessage(context.getString(R.string.servers_my_delete_confirm, item.label))
                             .setPositiveButton(R.string.servers_my_delete) { _, _ -> act?.onDeleteMyServer(item) }
-                            .setNegativeButton(R.string.common_close, null).show()
+                            .setNegativeButton(R.string.common_close, null).show())
                     }, LayoutParams(0, wc, 1f))
                 }, LayoutParams(mp, wc).apply { topMargin = dp(6f) })
             }

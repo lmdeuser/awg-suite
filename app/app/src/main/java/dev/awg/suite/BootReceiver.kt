@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.provider.Settings
+import dev.awg.suite.ui.ProtectionStore
 import dev.awg.suite.ui.SettingsStore
 
 class BootReceiver : BroadcastReceiver() {
@@ -14,14 +15,13 @@ class BootReceiver : BroadcastReceiver() {
         val alwaysOn = runCatching {
             Settings.Secure.getString(appCtx.contentResolver, "always_on_vpn_app") == appCtx.packageName
         }.getOrDefault(false)
-        if (!SettingsStore.load(appCtx).autostartEnabled && !alwaysOn) return
+        val autostart = SettingsStore.load(appCtx).autostartEnabled || alwaysOn
+        val killSwitch = ProtectionStore.load(appCtx).killSwitch
+        if (!autostart && !killSwitch) return
         if (VpnService.prepare(appCtx) != null) return
+        val action = if (autostart) AwgVpnService.ACTION_UI_CONNECT else AwgVpnService.ACTION_KILL_SWITCH_CHANGED
         runCatching {
-            appCtx.startForegroundService(
-                Intent(appCtx, AwgVpnService::class.java).apply {
-                    action = AwgVpnService.ACTION_UI_CONNECT
-                },
-            )
+            appCtx.startForegroundService(Intent(appCtx, AwgVpnService::class.java).apply { this.action = action })
         }
     }
 }

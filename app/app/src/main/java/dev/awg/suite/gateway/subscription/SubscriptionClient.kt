@@ -105,6 +105,15 @@ class SubscriptionClient(
         return SubscriptionJson.string(body, "renewal_url").ifEmpty { SubscriptionJson.string(body, "url") }
     }
 
+    private fun normalizeGatewayProtocol(protocol: String): String {
+        val p = protocol.trim().lowercase(java.util.Locale.ROOT)
+        return when {
+            p.isEmpty() || p == "awg" || p.startsWith("awg") || p.startsWith("amnezia-awg") -> "awg"
+            p == "wg" || p == "wireguard" || p.startsWith("amnezia-wireguard") -> "wg"
+            else -> p
+        }
+    }
+
     @Synchronized
     fun fetchConfig(
         country: String,
@@ -113,10 +122,11 @@ class SubscriptionClient(
         isConnectEvent: Boolean = false,
         availableProtocols: List<String> = emptyList(),
     ): ConfigResult {
-        val effectiveProtocol = if (availableProtocols.isNotEmpty() && protocol !in availableProtocols) {
-            availableProtocols.first()
+        val normProto = normalizeGatewayProtocol(protocol)
+        val effectiveProtocol = if (availableProtocols.isNotEmpty() && normProto !in availableProtocols) {
+            normalizeGatewayProtocol(availableProtocols.first())
         } else {
-            protocol
+            normProto
         }
         val current = if (captcha == null) {
             clearPending()
@@ -189,15 +199,24 @@ class SubscriptionClient(
         try {
             val request = baseRequest().apply {
                 put("server_country_code", country)
-                put("service_protocol", protocol)
+                put("service_protocol", normalizeGatewayProtocol(protocol))
                 put("public_key", keys?.publicKey ?: publicKey)
             }
             val body = postObject("v1/native_config", request)
             val raw = SubscriptionJson.string(body, "config", SubscriptionJson.string(body, "native_config"))
-            return if (generated) {
-                raw.replace("\${WIREGUARD_CLIENT_PRIVATE_KEY}", keys!!.privateKey.decodeToString())
-                    .replace("$" + "WIREGUARD_CLIENT_PRIVATE_KEY", keys.privateKey.decodeToString())
-            } else raw
+            val dns1 = SubscriptionJson.string(body, "dns1")
+            val dns2 = SubscriptionJson.string(body, "dns2")
+            var out = raw
+                .replace("\${PRIMARY_DNS}", dns1)
+                .replace("$" + "PRIMARY_DNS", dns1)
+                .replace("\${SECONDARY_DNS}", dns2)
+                .replace("$" + "SECONDARY_DNS", dns2)
+            if (generated) {
+                val priv = keys!!.privateKey.decodeToString()
+                out = out.replace("\${WIREGUARD_CLIENT_PRIVATE_KEY}", priv)
+                    .replace("$" + "WIREGUARD_CLIENT_PRIVATE_KEY", priv)
+            }
+            return out
         } finally {
             keys?.privateKey?.fill(0)
         }
@@ -218,7 +237,7 @@ class SubscriptionClient(
     fun revokeNativeConfig(countryCode: String, protocol: String = "awg"): Boolean {
         val request = baseRequest().apply {
             if (countryCode.isNotBlank()) put("server_country_code", countryCode)
-            if (protocol.isNotBlank()) put("service_protocol", protocol)
+            if (protocol.isNotBlank()) put("service_protocol", normalizeGatewayProtocol(protocol))
         }
         return checkRevokeResponse(postResult("v1/revoke_native_config", request))
     }
@@ -460,6 +479,7 @@ class SubscriptionClient(
 
     private fun normalizeCaptcha(answer: String): String {
         val trimmed = answer.trim()
+        if (trimmed.any { it.isLetter() }) return trimmed
         val digits = trimmed.filter { it.isDigit() }.map {
             if (it in '\uFF10'..'\uFF19') '0' + (it.code - 0xFF10) else it
         }.joinToString("")
@@ -503,7 +523,9 @@ class SubscriptionClient(
                 .replace("\${WIREGUARD_CLIENT_PRIVATE_KEY}", privB64)
                 .replace("$" + "WIREGUARD_CLIENT_PRIVATE_KEY", privB64)
                 .replace("\${PRIMARY_DNS}", dns1)
+                .replace("$" + "PRIMARY_DNS", dns1)
                 .replace("\${SECONDARY_DNS}", dns2)
+                .replace("$" + "SECONDARY_DNS", dns2)
             return ConfigSuccess(substituted, expiresAt, dns1 = dns1, dns2 = dns2)
         }
         val extractInput = if (body.containsKey("config")) rawBody else SubscriptionJson.stringify(body + ("config" to raw))

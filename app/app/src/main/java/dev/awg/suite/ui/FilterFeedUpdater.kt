@@ -174,10 +174,17 @@ object FilterFeedUpdater {
     }.getOrDefault("")
 
     private fun atomicWriteBytes(dest: File, data: ByteArray) {
-        val bak = File(dest.parentFile, dest.name + ".bak"); val tmp = File(dest.parentFile, dest.name + ".tmp")
-        java.io.FileOutputStream(tmp).use { fos -> fos.write(data); fos.fd.sync() }
-        if (dest.isFile) dest.copyTo(bak, overwrite = true)
-        check(tmp.renameTo(dest)) { "atomic_rename_failed" }
+        val dir = dest.parentFile ?: throw IllegalStateException("missing_parent_dir")
+        val bak = File(dir, dest.name + ".bak")
+        val tmp = File.createTempFile(dest.name + ".", ".tmp", dir)
+        try {
+            java.io.FileOutputStream(tmp).use { fos -> fos.write(data); fos.fd.sync() }
+            if (dest.isFile) dest.copyTo(bak, overwrite = true)
+            check(tmp.renameTo(dest)) { "atomic_rename_failed" }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
     }
 
     private fun readAssetText(ctx: Context, name: String): String =

@@ -111,7 +111,7 @@ void dns_tcp_close(LocalDnsTcpConn* c) noexcept {
 err_t dns_tcp_recv(void* arg, tcp_pcb* tpcb, pbuf* p, err_t err) noexcept {
     auto* c = static_cast<LocalDnsTcpConn*>(arg);
     if (!c || !c->owner || err != ERR_OK) { if (p) pbuf_free(p); if (c) dns_tcp_close(c); return ERR_OK; }
-    if (!p) { dns_tcp_close(c); return ERR_OK; }
+    if (!p) { c->client_eof = true; if (c->pending_queries == 0U && c->tx_buf.empty()) dns_tcp_close(c); return ERR_OK; }
     const u16_t len = p->tot_len;
     const std::size_t prev = c->rx_buf.size();
     c->rx_buf.resize(prev + len);
@@ -128,23 +128,32 @@ err_t dns_tcp_recv(void* arg, tcp_pcb* tpcb, pbuf* p, err_t err) noexcept {
         std::shared_ptr<LocalDnsTcpConn> self_sp;
         for (const auto& sp : c->owner->dns_tcp_conns) if (sp.get() == c) { self_sp = sp; break; }
         if (!self_sp) break;
+        ++self_sp->pending_queries;
         std::weak_ptr<LocalDnsTcpConn> weak_c = self_sp;
         std::weak_ptr<int> weak_alive = c->owner->alive;
-        (void)c->owner->resolver.resolve_wire_async(q, [weak_c, weak_alive](std::vector<std::uint8_t> rep) {
-            if (weak_alive.expired() || rep.empty() || rep.size() > 65535U) return;
-            auto sp = weak_c.lock();
-            if (!sp || sp->closing || !sp->pcb) return;
-            sp->tx_buf.push_back(static_cast<std::uint8_t>(rep.size() >> 8U));
-            sp->tx_buf.push_back(static_cast<std::uint8_t>(rep.size() & 0xFFU));
-            sp->tx_buf.insert(sp->tx_buf.end(), rep.begin(), rep.end());
-            dns_tcp_flush(sp.get());
-        });
+        if (!c->owner->resolver.resolve_wire_async(q, [weak_c, weak_alive](std::vector<std::uint8_t> rep) {
+                if (weak_alive.expired()) return;
+                auto sp = weak_c.lock();
+                if (!sp || sp->closing || !sp->pcb) return;
+                if (sp->pending_queries > 0U) --sp->pending_queries;
+                if (!rep.empty() && rep.size() <= 65535U) {
+                    sp->tx_buf.push_back(static_cast<std::uint8_t>(rep.size() >> 8U));
+                    sp->tx_buf.push_back(static_cast<std::uint8_t>(rep.size() & 0xFFU));
+                    sp->tx_buf.insert(sp->tx_buf.end(), rep.begin(), rep.end());
+                    dns_tcp_flush(sp.get());
+                }
+                if (sp->client_eof && sp->pending_queries == 0U && sp->tx_buf.empty()) dns_tcp_close(sp.get());
+            })) {
+            if (self_sp->pending_queries > 0U) --self_sp->pending_queries;
+        }
     }
     return ERR_OK;
 }
 
 err_t dns_tcp_sent(void* arg, tcp_pcb*, u16_t) noexcept {
-    dns_tcp_flush(static_cast<LocalDnsTcpConn*>(arg));
+    auto* c = static_cast<LocalDnsTcpConn*>(arg);
+    dns_tcp_flush(c);
+    if (c && !c->closing && c->client_eof && c->pending_queries == 0U && c->tx_buf.empty()) dns_tcp_close(c);
     return ERR_OK;
 }
 void dns_tcp_err(void* arg, err_t) noexcept {
@@ -154,6 +163,7 @@ void dns_tcp_err(void* arg, err_t) noexcept {
 err_t dns_tcp_accept(void* arg, tcp_pcb* newpcb, err_t err) noexcept {
     auto* impl = static_cast<TunBridge::Impl*>(arg);
     if (!impl || err != ERR_OK || !newpcb) return ERR_VAL;
+    if (impl->dns_tcp_conns.size() >= 64U) { tcp_abort(newpcb); return ERR_ABRT; }
     auto c = std::make_shared<LocalDnsTcpConn>();
     c->pcb = newpcb; c->owner = impl;
     impl->dns_tcp_conns.push_back(c);

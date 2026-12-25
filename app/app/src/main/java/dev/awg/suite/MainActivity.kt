@@ -4,13 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.res.Configuration
 import android.graphics.Color
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.LocaleList
 import android.os.Looper
 import android.os.ResultReceiver
 import android.view.Gravity
@@ -52,16 +50,17 @@ class MainActivity : Activity() {
     private lateinit var routesView: RoutesPanelView; private lateinit var protectionView: ProtectionPanelView
     private lateinit var settingsView: SettingsPanelView; private lateinit var bannerView: TextView; private lateinit var bottomNav: BottomNavBar
     private lateinit var tabViews: Map<MainTab, View>
-    private val vpnListener: (VpnStateSnapshot) -> Unit = { ui { renderLive() } }
+    private var lastLiveStateKey: String = ""
+    private var cachedServers: List<ServerItem> = emptyList()
+    private val vpnListener: (VpnStateSnapshot) -> Unit = { snap ->
+        ui {
+            val key = "${snap.state.name}|${snap.activeCountryCode}|${snap.errorReason}"
+            if (key == lastLiveStateKey) renderTelemetryTick(snap) else renderLive()
+        }
+    }
 
     override fun attachBaseContext(newBase: Context) {
-        val lang = SettingsStore.load(newBase).languageCode
-        if (lang == "ru" || lang == "en") {
-            val cfg = Configuration(newBase.resources.configuration).apply { setLocales(LocaleList.forLanguageTags(lang)) }
-            super.attachBaseContext(newBase.createConfigurationContext(cfg))
-        } else {
-            super.attachBaseContext(newBase)
-        }
+        super.attachBaseContext(AmoledTheme.wrapLocale(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,7 +98,12 @@ class MainActivity : Activity() {
         flow.onDispatchSubOp = { cmd, ex, cb -> dispatchVpnSubOp(getString(R.string.servers_refresh_cd), R.string.servers_refresh_failed, cmd, extras = ex, onResult = cb) }
         flow.onSaveFile = { name, content ->
             pendingSaveContent = content
-            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain").putExtra(Intent.EXTRA_TITLE, name), REQ_SAVE_FILE)
+            runCatching {
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain").putExtra(Intent.EXTRA_TITLE, name), REQ_SAVE_FILE)
+            }.onFailure {
+                pendingSaveContent = null
+                showBanner(getString(R.string.import_error_invalid), true)
+            }
         }
         flow.onPickSshKey = { cb ->
             pendingSshKeyCallback = cb
@@ -130,6 +134,8 @@ class MainActivity : Activity() {
             pendingQrPrefill = savedInstanceState.getString(STATE_QR_PREFILL, "").orEmpty()
             pendingSwitchRawId = savedInstanceState.getString(STATE_SWITCH_RAW_ID, "").orEmpty()
             pendingSwitchRawProto = savedInstanceState.getString(STATE_SWITCH_RAW_PROTO, "").orEmpty()
+            pendingSwitchCountry = savedInstanceState.getString(STATE_SWITCH_COUNTRY)
+            pendingCaptchaCountry = savedInstanceState.getString(STATE_CAPTCHA_COUNTRY)
             MainTab.values().forEach { navState.saveScroll(it, savedInstanceState.getInt(STATE_SCROLL_PREFIX + it.name, 0)) }
             MainTab.values().firstOrNull { it.name == savedInstanceState.getString(STATE_TAB) } ?: MainTab.HOME
         } else (if (isDebuggable) parseTab(intent.getStringExtra("initial_tab")) else null) ?: MainTab.HOME
@@ -167,6 +173,12 @@ class MainActivity : Activity() {
         }
     }
     override fun onStop() { if (!isPreviewFixture) VpnUiState.removeListener(vpnListener); super.onStop() }
+    override fun onDestroy() {
+        sshExec.shutdownNow()
+        flow.shutdown()
+        if (::serversView.isInitialized) serversView.shutdown()
+        super.onDestroy()
+    }
     override fun onSaveInstanceState(outState: Bundle) {
         scrollViewFor(navState.selectedTab)?.let { navState.saveScroll(navState.selectedTab, it.scrollY) }
         outState.putString(STATE_TAB, navState.selectedTab.name)
@@ -175,6 +187,8 @@ class MainActivity : Activity() {
         outState.putString(STATE_QR_PREFILL, pendingQrPrefill)
         outState.putString(STATE_SWITCH_RAW_ID, pendingSwitchRawId)
         outState.putString(STATE_SWITCH_RAW_PROTO, pendingSwitchRawProto)
+        outState.putString(STATE_SWITCH_COUNTRY, pendingSwitchCountry)
+        outState.putString(STATE_CAPTCHA_COUNTRY, pendingCaptchaCountry)
         MainTab.values().forEach { outState.putInt(STATE_SCROLL_PREFIX + it.name, navState.scrollFor(it)) }
         super.onSaveInstanceState(outState)
     }
@@ -284,11 +298,18 @@ class MainActivity : Activity() {
         ))
         settingsView.render(PremiumSummary(PremiumStatus.ACTIVE, 3, 7, "NL", "AWG 3.1", "2027-01-01", "2027-01-01", true, "gw.amnezia.org", true), SettingsPrefs(), false, "nl-ams (preview)")
     }
+    private fun renderTelemetryTick(snap: VpnStateSnapshot) {
+        val activeCode = snap.activeCountryCode.ifBlank { uiStore.activeCountryCode().orEmpty() }
+        homeView.render(HomeBindingLogic.fromLive(snap, cachedServers.firstOrNull { it.code.equals(activeCode, ignoreCase = true) }))
+        if (navState.selectedTab == MainTab.PROTECTION) protectionView.refreshStatsOnly()
+    }
     private fun renderLive() {
         val noKey = flow.purgeStaleSubscriptionIfNoKey()
         val snap = VpnUiState.snapshot()
+        lastLiveStateKey = "${snap.state.name}|${snap.activeCountryCode}|${snap.errorReason}"
         val subServers = if (noKey) emptyList() else uiStore.loadServices()
         val servers = subServers + uiStore.loadMyProfiles()
+        cachedServers = servers
         val activeCode = snap.activeCountryCode.ifBlank { uiStore.activeCountryCode().orEmpty() }
         homeView.render(HomeBindingLogic.fromLive(snap, servers.firstOrNull { it.code.equals(activeCode, ignoreCase = true) }))
         serversView.setSubscriptionInfo(!noKey, uiStore.subscriptionName())
@@ -409,13 +430,15 @@ class MainActivity : Activity() {
         pendingQrTarget = target; pendingQrUri = ""; pendingQrScanCallback = onResult
         startActivityForResult(Intent(this, QrScannerActivity::class.java), REQ_SCAN_QR)
     }
-    private fun launchPicker(reqCode: Int, mime: String) = startActivityForResult(
-        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime), reqCode,
-    )
+    private fun launchPicker(reqCode: Int, mime: String) {
+        runCatching {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime), reqCode)
+        }.onFailure { showBanner(getString(R.string.import_error_invalid), true) }
+    }
     private fun ui(block: () -> Unit) { mainHandler.post { if (!isDestroyed) block() } }
     private fun showBanner(msg: String, isError: Boolean) { bannerView.text = msg; bannerView.setTextColor(if (isError) AmoledTheme.RED_ERROR else AmoledTheme.MINT); bannerView.visibility = View.VISIBLE }
     private fun scrollViewFor(tab: MainTab): ScrollView? = (tabViews[tab] as? ScrollView) ?: (tabViews[tab] as? ViewGroup)?.let { vg -> (0 until vg.childCount).map { vg.getChildAt(it) }.filterIsInstance<ScrollView>().firstOrNull() }
     private fun parseTab(raw: String?) = MainTab.values().firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
     private fun dp(v: Float): Int = AmoledTheme.dp(this, v)
-    companion object { private const val REQ_VPN_PREPARE = 1001; private const val REQ_CAPTCHA = 1002; private const val REQ_PICK_CONFIG = 1003; private const val REQ_PICK_QR = 1004; private const val REQ_SAVE_FILE = 1005; private const val REQ_PICK_SSH_KEY = 1006; private const val REQ_SCAN_QR = 1007; private const val STATE_TAB = "selected_tab"; private const val STATE_QR_TARGET = "qr_target"; private const val STATE_QR_URI = "qr_uri"; private const val STATE_QR_PREFILL = "qr_prefill"; private const val STATE_SWITCH_RAW_ID = "switch_raw_id"; private const val STATE_SWITCH_RAW_PROTO = "switch_raw_proto"; private const val STATE_SCROLL_PREFIX = "scroll_" }
+    companion object { private const val REQ_VPN_PREPARE = 1001; private const val REQ_CAPTCHA = 1002; private const val REQ_PICK_CONFIG = 1003; private const val REQ_PICK_QR = 1004; private const val REQ_SAVE_FILE = 1005; private const val REQ_PICK_SSH_KEY = 1006; private const val REQ_SCAN_QR = 1007; private const val STATE_TAB = "selected_tab"; private const val STATE_QR_TARGET = "qr_target"; private const val STATE_QR_URI = "qr_uri"; private const val STATE_QR_PREFILL = "qr_prefill"; private const val STATE_SWITCH_RAW_ID = "switch_raw_id"; private const val STATE_SWITCH_RAW_PROTO = "switch_raw_proto"; private const val STATE_SWITCH_COUNTRY = "switch_country"; private const val STATE_CAPTCHA_COUNTRY = "captcha_country"; private const val STATE_SCROLL_PREFIX = "scroll_" }
 }

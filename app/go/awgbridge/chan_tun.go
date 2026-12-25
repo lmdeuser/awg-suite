@@ -54,32 +54,34 @@ func (t *ChanTun) Close() error {
 }
 
 func (t *ChanTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
-	if len(bufs) == 0 || len(sizes) < len(bufs) {
+	if len(bufs) == 0 || len(sizes) < len(bufs) || offset < 0 {
 		return 0, os.ErrInvalid
 	}
-	var first []byte
-	select {
-	case <-t.closed:
-		return 0, net.ErrClosed
-	case first = <-t.inbound:
+	for _, b := range bufs {
+		if offset >= len(b) {
+			return 0, os.ErrInvalid
+		}
 	}
-
 	copyPkt := func(idx int, pkt []byte) int {
-		if offset < 0 || offset > len(bufs[idx]) {
+		avail := len(bufs[idx]) - offset
+		if len(pkt) > avail {
 			sizes[idx] = 0
 			return 0
 		}
-		avail := len(bufs[idx]) - offset
-		n := len(pkt)
-		if n > avail {
-			n = avail
-		}
-		copy(bufs[idx][offset:offset+n], pkt[:n])
-		sizes[idx] = n
+		copy(bufs[idx][offset:offset+len(pkt)], pkt)
+		sizes[idx] = len(pkt)
 		return 1
 	}
 
-	count := copyPkt(0, first)
+	count := 0
+	for count == 0 {
+		select {
+		case <-t.closed:
+			return 0, net.ErrClosed
+		case first := <-t.inbound:
+			count = copyPkt(0, first)
+		}
+	}
 	for count < len(bufs) {
 		select {
 		case <-t.closed:

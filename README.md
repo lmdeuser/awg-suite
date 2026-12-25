@@ -50,7 +50,7 @@ Captured on Android 15 (`arm64-v8a`) with no keys, IP addresses, or personal dat
 
 ### System Requirements
 - **Android 13+ (primary build):** Android 13 or newer (`minSdk 33`, 64-bit `arm64-v8a` with 16 KB page alignment; 4 GB+ RAM recommended).
-- **Android 10-12 (separate builds):** dedicated Android 10+ APKs (`minSdk 29`) for 64-bit `arm64-v8a` and 32-bit `armeabi-v7a` devices (tuned for 2 GB RAM devices with automatic compact resolver cache and reduced 32-bit Go memory limit).
+- **Android 10-12 (separate builds):** dedicated Android 10+ APKs (`minSdk 29`) for 64-bit `arm64-v8a` and 32-bit `armeabi-v7a` devices (tuned for 2-3 GB RAM devices with automatic compact resolver cache and programmatic AMOLED controls that resist OEM Force Dark).
 - **Storage & Root:** 300 MB+ free space. Root is **not** required (works on normal locked-bootloader phones).
 
 ### Installation Steps

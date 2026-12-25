@@ -26,56 +26,65 @@ interface MockProviderPort {
 }
 
 class AndroidMockProviderPort(private val context: Context) : MockProviderPort {
-    private val providers = if (Build.VERSION.SDK_INT >= 31) {
+    private val requiredProviders = if (Build.VERSION.SDK_INT >= 31) {
         listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER)
     } else {
         listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
     }
+    private val optionalProviders = if (Build.VERSION.SDK_INT >= 31) emptyList() else listOf("fused")
+    @Volatile private var registeredProviders: List<String> = requiredProviders
 
-    override fun activeProviders(): List<String> = providers
+    override fun activeProviders(): List<String> = registeredProviders
 
     private fun lm(): LocationManager? = context.getSystemService(LocationManager::class.java)
 
+    private fun registerOne(mgr: LocationManager, provider: String) {
+        try { mgr.removeTestProvider(provider) } catch (_: RuntimeException) {}
+        val isGps = provider == LocationManager.GPS_PROVIDER
+        val isNet = provider == LocationManager.NETWORK_PROVIDER
+        if (Build.VERSION.SDK_INT >= 31) {
+            val props = ProviderProperties.Builder()
+                .setHasNetworkRequirement(isNet).setHasSatelliteRequirement(isGps)
+                .setHasCellRequirement(isNet).setHasMonetaryCost(false)
+                .setHasAltitudeSupport(true).setHasSpeedSupport(true).setHasBearingSupport(true)
+                .setPowerUsage(if (isGps) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW)
+                .setAccuracy(if (isNet) ProviderProperties.ACCURACY_COARSE else ProviderProperties.ACCURACY_FINE)
+                .build()
+            mgr.addTestProvider(provider, props)
+        } else {
+            @Suppress("DEPRECATION")
+            mgr.addTestProvider(
+                provider, isNet, isGps, isNet, false, true, true, true,
+                if (isGps) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW,
+                if (isNet) ProviderProperties.ACCURACY_COARSE else ProviderProperties.ACCURACY_FINE,
+            )
+        }
+        mgr.setTestProviderEnabled(provider, true)
+    }
+
     override fun registerAll(): Boolean {
         val mgr = lm() ?: return false
-        var registered = 0
-        for (provider in providers) {
-            try { mgr.removeTestProvider(provider) } catch (_: RuntimeException) {}
-            val isGps = provider == LocationManager.GPS_PROVIDER
-            val isNet = provider == LocationManager.NETWORK_PROVIDER
+        val active = ArrayList<String>(requiredProviders.size + optionalProviders.size)
+        for (provider in requiredProviders) {
             try {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    val props = ProviderProperties.Builder()
-                        .setHasNetworkRequirement(isNet).setHasSatelliteRequirement(isGps)
-                        .setHasCellRequirement(isNet).setHasMonetaryCost(false)
-                        .setHasAltitudeSupport(true).setHasSpeedSupport(true).setHasBearingSupport(true)
-                        .setPowerUsage(if (isGps) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW)
-                        .setAccuracy(if (isNet) ProviderProperties.ACCURACY_COARSE else ProviderProperties.ACCURACY_FINE)
-                        .build()
-                    mgr.addTestProvider(provider, props)
-                } else {
-                    @Suppress("DEPRECATION")
-                    mgr.addTestProvider(
-                        provider,
-                        isNet,
-                        isGps,
-                        isNet,
-                        false,
-                        true,
-                        true,
-                        true,
-                        if (isGps) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW,
-                        if (isNet) ProviderProperties.ACCURACY_COARSE else ProviderProperties.ACCURACY_FINE,
-                    )
-                }
-                mgr.setTestProviderEnabled(provider, true)
-                registered++
+                registerOne(mgr, provider)
+                active.add(provider)
             } catch (_: RuntimeException) {
+                registeredProviders = active.toList()
                 unregisterAll()
                 return false
             }
         }
-        return registered == providers.size
+        for (provider in optionalProviders) {
+            try {
+                registerOne(mgr, provider)
+                active.add(provider)
+            } catch (_: RuntimeException) {
+                try { mgr.removeTestProvider(provider) } catch (_: RuntimeException) {}
+            }
+        }
+        registeredProviders = active.toList()
+        return true
     }
 
     override fun push(provider: String, sample: MockLocationSample): Boolean {
@@ -97,10 +106,12 @@ class AndroidMockProviderPort(private val context: Context) : MockProviderPort {
 
     override fun unregisterAll() {
         val mgr = lm() ?: return
-        for (provider in providers) {
+        val targets = (registeredProviders + requiredProviders + optionalProviders).distinct()
+        for (provider in targets) {
             try { mgr.setTestProviderEnabled(provider, false) } catch (_: RuntimeException) {}
             try { mgr.removeTestProvider(provider) } catch (_: RuntimeException) {}
         }
+        registeredProviders = requiredProviders
     }
 }
 
@@ -124,6 +135,7 @@ class MockLocationOverlay(
         }
     }
 
+    private val lock = Any()
     @Volatile private var active = false
     @Volatile private var place: GeoPlace? = null
     @Volatile private var config = FakeGpsConfig()
@@ -131,7 +143,7 @@ class MockLocationOverlay(
     private var rng = Random(seed)
     private var offsetX = 0.0; private var offsetY = 0.0; private var generation = 0L
 
-    fun start(place: GeoPlace, config: FakeGpsConfig): Boolean {
+    fun start(place: GeoPlace, config: FakeGpsConfig): Boolean = synchronized(lock) {
         if (active) stop()
         generation++
         offsetX = 0.0; offsetY = 0.0; rng = Random(seed)
@@ -147,46 +159,50 @@ class MockLocationOverlay(
             return false
         }
         scheduleNext(generation)
-        return true
+        true
     }
 
     fun tickOnce() {
-        val p = place
-        if (!active || p == null) return
-        val radius = config.jitterRadiusMeters.coerceAtLeast(0.0)
-        var nextX = 0.0; var nextY = 0.0; var moved = 0.0
-        if (radius > 0.0) {
-            val step = rng.nextDouble() * minOf(1.4, radius)
-            val theta = rng.nextDouble() * 2.0 * PI
-            nextX = offsetX + step * cos(theta); nextY = offsetY + step * sin(theta)
-            val dist = hypot(nextX, nextY)
-            if (dist > radius * 0.99) {
-                val scale = (radius * 0.99) / dist
-                nextX *= scale; nextY *= scale
+        synchronized(lock) {
+            val p = place
+            if (!active || p == null) return
+            val radius = config.jitterRadiusMeters.coerceAtLeast(0.0)
+            var nextX = 0.0; var nextY = 0.0; var moved = 0.0
+            if (radius > 0.0) {
+                val step = rng.nextDouble() * minOf(1.4, radius)
+                val theta = rng.nextDouble() * 2.0 * PI
+                nextX = offsetX + step * cos(theta); nextY = offsetY + step * sin(theta)
+                val dist = hypot(nextX, nextY)
+                if (dist > radius * 0.99) {
+                    val scale = (radius * 0.99) / dist
+                    nextX *= scale; nextY *= scale
+                }
+                moved = hypot(nextX - offsetX, nextY - offsetY)
             }
-            moved = hypot(nextX - offsetX, nextY - offsetY)
+            val dtSec = (1.0 / config.updateHz.coerceAtLeast(0.05)).coerceAtLeast(0.1)
+            val speed = if (radius > 0.0) (moved / dtSec).toFloat().coerceIn(0f, 1.4f) else 0f
+            val bearing = if (moved > 1e-6) {
+                ((Math.toDegrees(atan2(nextX - offsetX, nextY - offsetY)) + 360.0) % 360.0).toFloat()
+            } else latest?.bearing ?: 0f
+            offsetX = nextX; offsetY = nextY
+            val sample = buildSample(p, nextX, nextY, speed, bearing)
+            latest = sample
+            if (!pushAll(sample)) {
+                stop()
+                return
+            }
+            scheduleNext(generation)
         }
-        val dtSec = (1.0 / config.updateHz.coerceAtLeast(0.05)).coerceAtLeast(0.1)
-        val speed = if (radius > 0.0) (moved / dtSec).toFloat().coerceIn(0f, 1.4f) else 0f
-        val bearing = if (moved > 1e-6) {
-            ((Math.toDegrees(atan2(nextX - offsetX, nextY - offsetY)) + 360.0) % 360.0).toFloat()
-        } else latest?.bearing ?: 0f
-        offsetX = nextX; offsetY = nextY
-        val sample = buildSample(p, nextX, nextY, speed, bearing)
-        latest = sample
-        if (!pushAll(sample)) {
-            stop()
-            return
-        }
-        scheduleNext(generation)
     }
 
     fun stop() {
-        generation++
-        cancelPending?.invoke()
-        val wasActive = active
-        active = false; place = null; latest = null; offsetX = 0.0; offsetY = 0.0
-        if (wasActive) port.unregisterAll()
+        synchronized(lock) {
+            generation++
+            cancelPending?.invoke()
+            val wasActive = active
+            active = false; place = null; latest = null; offsetX = 0.0; offsetY = 0.0
+            if (wasActive) port.unregisterAll()
+        }
     }
 
     fun isActive(): Boolean = active
@@ -214,6 +230,6 @@ class MockLocationOverlay(
         val scheduler = schedulePush ?: return
         if (!active) return
         val delayMs = (1000.0 / config.updateHz.coerceAtLeast(0.05)).toLong().coerceAtLeast(100L)
-        scheduler(delayMs, Runnable { if (active && generation == gen) tickOnce() })
+        scheduler(delayMs, Runnable { synchronized(lock) { if (active && generation == gen) tickOnce() } })
     }
 }

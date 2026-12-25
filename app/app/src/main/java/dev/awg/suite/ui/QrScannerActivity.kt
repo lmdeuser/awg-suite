@@ -45,6 +45,10 @@ class QrScannerActivity : Activity() {
     private lateinit var textureView: TextureView; private lateinit var hintView: TextView
     private lateinit var torchBtn: Button; private lateinit var permRetryBtn: Button
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AmoledTheme.wrapLocale(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         autoPermRequested = savedInstanceState?.getBoolean(STATE_AUTO_PERM, false) ?: false
@@ -85,7 +89,12 @@ class QrScannerActivity : Activity() {
         permRetryBtn = cardBtn(R.string.qr_scan_permission_retry, true) { autoPermRequested = true; requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA) }.apply { visibility = View.GONE }
         val galleryBtn = cardBtn(R.string.qr_scan_pick_gallery, false) {
             activeResumed = false; closeCamera()
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_GALLERY)
+            runCatching {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_GALLERY)
+            }.onFailure {
+                activeResumed = true
+                Toast.makeText(this, R.string.import_error_qr, Toast.LENGTH_SHORT).show()
+            }
         }
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(AmoledTheme.BG_BLACK); setPadding(dp(16f), dp(12f), dp(16f), dp(16f))
@@ -95,7 +104,7 @@ class QrScannerActivity : Activity() {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(AmoledTheme.BG_BLACK)
             setOnApplyWindowInsetsListener { v, ins ->
                 if (Build.VERSION.SDK_INT >= 30) {
-                    val b = ins.getInsets(WindowInsets.Type.systemBars())
+                    val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                     v.setPadding(b.left, b.top, b.right, b.bottom)
                 } else {
                     @Suppress("DEPRECATION")
@@ -257,6 +266,7 @@ class QrScannerActivity : Activity() {
             val session = captureSession ?: return; val builder = previewBuilder ?: return; val handler = camHandler ?: return
             if (!hasFlash) return
             torchOn = !torchOn
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             builder.set(CaptureRequest.FLASH_MODE, if (torchOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
             runCatching { session.setRepeatingRequest(builder.build(), null, handler) }
             torchBtn.setTextColor(if (torchOn) Color.BLACK else AmoledTheme.TEXT_PRIMARY)

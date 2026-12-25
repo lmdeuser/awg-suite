@@ -59,7 +59,7 @@ object ResolverRuntime {
         val rootKeyFile = File(stateDir, "root.key")
         if (!rootKeyFile.isFile || rootKeyFile.length() == 0L) FilesDirIpc(stateDir, fileOps).writeBytes("root.key", rootKeyBytes)
         if (tlsBundlePath.isEmpty()) runCatching { SystemCaBundleExporter.exportToStateDir(filesDir, fileOps) }
-        backend.setProtectCallback(protector)
+        if (protector != null) backend.setProtectCallback(protector)
         if (netHandle != 0L) backend.onNetworkChanged(netHandle)
         val rc = backend.resolverInit(stateDir.absolutePath, rootKeyFile.absolutePath, tlsBundlePath, disableIpv6, compactCache)
         synchronized(this) {
@@ -80,7 +80,8 @@ object ResolverRuntime {
         if (!snapshot().initialized) start(filesDir, rootKeyBytes, "", disableIpv6, compactCache, netHandle, null, backend, fileOps)
         val raw = backend.resolverQueryForTest(qname, qtype, netHandle, overrideBundle, overrideHostPort).replace("\r", "").replace("\n", "")
         synchronized(this) {
-            snap = snap.copy(pinning = jsonStr(raw, "pinning")?.takeIf { it != "none" } ?: snap.pinning, dnssec = jsonStr(raw, "dnssec") ?: snap.dnssec)
+            val nextDnssec = if (overrideHostPort.isEmpty()) jsonStr(raw, "dnssec") ?: snap.dnssec else snap.dnssec
+            snap = snap.copy(pinning = jsonStr(raw, "pinning")?.takeIf { it != "none" } ?: snap.pinning, dnssec = nextDnssec)
         }
         return raw
     }

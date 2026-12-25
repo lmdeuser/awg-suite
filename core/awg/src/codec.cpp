@@ -190,6 +190,7 @@ Result<std::string> export_vpn_json(const AmneziaServerRecord& record, bool pret
 Result<AmneziaServerRecord> import_vpn_uri_or_json(std::string_view input) {
     const auto t = trim_sv(input);
     if (t.starts_with("vpn://")) { auto j = decode_vpn_uri(t); return j ? parse_vpn_json(j.value) : Result<AmneziaServerRecord>::failure(j.error); }
+    if (!t.starts_with("{")) { if (auto j = decode_vpn_uri(t); j) return parse_vpn_json(j.value); }
     return parse_vpn_json(t);
 }
 Result<std::string> export_vpn_uri(const AmneziaServerRecord& record, bool v2_header) {
@@ -292,6 +293,9 @@ Result<AwgProfile> import_profile_auto(std::string_view raw_content, std::string
     if (trimmed.empty()) return Result<AwgProfile>::failure("Profile content is empty");
     const auto hint = trim_sv(filename_hint);
     if (trimmed.starts_with("vpn://")) return import_profile_vpn_uri(trimmed, opts);
+    if (!trimmed.starts_with("{") && !trimmed.starts_with("[")) {
+        if (auto dec = decode_vpn_uri(trimmed); dec) return import_profile_auto(dec.value, filename_hint, opts);
+    }
     if (trimmed.starts_with("{") || (!trimmed.starts_with("[") && (ends_with_icase(hint, ".vpn") || ends_with_icase(hint, ".backup")))) {
         if (auto root = parse_json_strict(trimmed); root && root.value.is_object() &&
             (ends_with_icase(hint, ".backup") || root.value.get("Servers") || root.value.get("Servers/serversList") || root.value.get("serversList"))) {

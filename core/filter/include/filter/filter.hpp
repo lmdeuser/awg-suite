@@ -88,6 +88,14 @@ public:
     static std::vector<std::uint8_t> build_rewrite_reply(
         std::span<const std::uint8_t> query_wire,
         const FilterDecision& decision) noexcept;
+    static std::vector<std::uint8_t> build_cname_target_query(
+        std::span<const std::uint8_t> query_wire,
+        std::string_view target_cname) noexcept;
+    static std::vector<std::uint8_t> merge_cname_rewrite_reply(
+        std::span<const std::uint8_t> query_wire,
+        std::string_view target_cname,
+        std::span<const std::uint8_t> target_reply_wire,
+        std::uint32_t ttl = 60) noexcept;
     static std::vector<std::string> extract_response_cnames(
         std::span<const std::uint8_t> reply_wire) noexcept;
 

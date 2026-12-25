@@ -13,7 +13,7 @@ struct IpInterval {
     std::uint32_t first, last;
 };
 struct AppRule { std::int32_t uid; ports::Direction direction; };
-struct DomainRule { std::string suffix; ports::Direction direction; };
+struct DomainRule { std::string suffix; ports::Direction direction; bool operator==(const DomainRule&) const = default; };
 
 std::vector<IpInterval> coalesce_intervals(std::vector<IpInterval> raw);
 std::vector<IpInterval> coalesce_networks(const std::vector<Network>& nets);

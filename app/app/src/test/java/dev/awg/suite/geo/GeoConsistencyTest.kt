@@ -160,9 +160,13 @@ class GeoConsistencyTest {
 
     @Test
     fun resolvesCustomProfileLabelsToGeoPlace() {
-        val places = listOf(amsterdam)
+        val stHelena = GeoPlace("sh-jam", "Jamestown, SH", -15.9, -5.7, 10.0, 12.0, "SH")
+        val rome = GeoPlace("it-rom", "Rome, IT", 41.9, 12.5, 20.0, 12.0, "IT")
+        val places = listOf(amsterdam, stHelena, rome)
         assertEquals("nl-ams", GeoPlaces.findForProfile(places, "imp-deadbeef", listOf("Amsterdam, NL"))?.id)
         assertEquals("nl-ams", GeoPlaces.findForProfile(places, "sh-1", listOf("Description = Amsterdam"))?.id)
         assertEquals(null, GeoPlaces.findForProfile(places, "sh-2", listOf("My VPS")))
+        assertEquals(null, GeoPlaces.findForProfile(places, "imp-99", listOf("Chrome Server")))
+        assertEquals("it-rom", GeoPlaces.findForProfile(places, "imp-100", listOf("VPS Rome 1"))?.id)
     }
 }

@@ -140,38 +140,43 @@ def check_built_apks() -> list[str]:
         ("hwasan", ("app-hwasan.apk",), "true"),
         ("release", ("app-release.apk", "app-release-unsigned.apk"), "false"),
     )
-    build_root = Path(os.environ.get("AWG_BUILD_ROOT") or "/var/tmp/awg-suite-gradle")
+    scratch = Path(os.environ.get("AWG_SCRATCH") or "/var/tmp")
+    roots: list[Path] = []
+    if env_root := os.environ.get("AWG_BUILD_ROOT"):
+        roots.append(Path(env_root) / "build" / "app" / "outputs" / "apk")
+    for cand_root in sorted(scratch.glob("awg-suite-gradle*")):
+        roots.append(cand_root / "build" / "app" / "outputs" / "apk")
+    roots.append(ROOT / "app" / "app" / "build" / "outputs" / "apk")
+    seen_apks: set[Path] = set()
     for variant, names, want_bool in variants:
-        apk = next(
-            (p
-             for base in (
-                 build_root / "build" / "app" / "outputs" / "apk" / variant,
-                 ROOT / "app" / "app" / "build" / "outputs" / "apk" / variant,
-             )
-             for n in names
-             for p in (base / n,)
-             if p.is_file()),
-            None,
-        )
-        if apk is None:
-            continue
-        out = subprocess.check_output([aapt2, "dump", "xmltree", str(apk), "--file", "AndroidManifest.xml"], text=True)
-        recv_blocks = re.findall(r'E:\s*receiver\b.*?(?=\n\s*E:\s*(?:receiver|service|activity)\b|\Z)', out, re.S)
-        matched = [b for b in recv_blocks if "dev.awg.suite.ctrl.AwgCtrlReceiver" in b]
-        if not matched:
-            errs.append(f"{apk.name}: AwgCtrlReceiver missing from compiled manifest")
-            continue
-        exp = re.search(r'android:exported\([^)]*\)=\s*(?:\(type 0x12\)(0x[0-9a-f]+)|(true|false))', matched[0])
-        got = None
-        if exp:
-            if exp.group(2):
-                got = exp.group(2)
-            elif exp.group(1) == "0xffffffff":
-                got = "true"
-            elif exp.group(1) == "0x0":
-                got = "false"
-        if got != want_bool:
-            errs.append(f"{apk.name}: AwgCtrlReceiver exported={got or 'missing'}, want {want_bool}")
+        apks: list[Path] = []
+        for base in roots:
+            for n in names:
+                p = base / variant / n
+                if p.is_file():
+                    rp = p.resolve()
+                    if rp not in seen_apks:
+                        seen_apks.add(rp)
+                        apks.append(p)
+                    break
+        for apk in apks:
+            out = subprocess.check_output([aapt2, "dump", "xmltree", str(apk), "--file", "AndroidManifest.xml"], text=True)
+            recv_blocks = re.findall(r'E:\s*receiver\b.*?(?=\n\s*E:\s*(?:receiver|service|activity)\b|\Z)', out, re.S)
+            matched = [b for b in recv_blocks if "dev.awg.suite.ctrl.AwgCtrlReceiver" in b]
+            if not matched:
+                errs.append(f"{apk}: AwgCtrlReceiver missing from compiled manifest")
+                continue
+            exp = re.search(r'android:exported\([^)]*\)=\s*(?:\(type 0x12\)(0x[0-9a-f]+)|(true|false))', matched[0])
+            got = None
+            if exp:
+                if exp.group(2):
+                    got = exp.group(2)
+                elif exp.group(1) == "0xffffffff":
+                    got = "true"
+                elif exp.group(1) == "0x0":
+                    got = "false"
+            if got != want_bool:
+                errs.append(f"{apk}: AwgCtrlReceiver exported={got or 'missing'}, want {want_bool}")
     return errs
 
 

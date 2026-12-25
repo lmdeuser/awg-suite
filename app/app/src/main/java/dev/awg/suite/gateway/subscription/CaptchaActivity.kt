@@ -6,10 +6,12 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -20,12 +22,18 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import dev.awg.suite.R
+import dev.awg.suite.ui.AmoledTheme
 
 class CaptchaActivity : Activity() {
     private var svgView: WebView? = null
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AmoledTheme.wrapLocale(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        actionBar?.hide()
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
         window.decorView.isForceDarkAllowed = false
@@ -51,7 +59,11 @@ class CaptchaActivity : Activity() {
             textSize = 24f
             setTypeface(typeface, Typeface.BOLD)
         })
-        val imageFrame = FrameLayout(this)
+        val imageFrame = FrameLayout(this).apply {
+            background = AmoledTheme.cardDrawable(this@CaptchaActivity, Color.WHITE, AmoledTheme.CARD_BORDER, 10f, 1f)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            isForceDarkAllowed = false
+        }
         val imageView = runCatching { createCaptchaImage(image) }.getOrNull()
         if (imageView == null) {
             setResult(RESULT_CANCELED)
@@ -64,7 +76,7 @@ class CaptchaActivity : Activity() {
             hint = getString(R.string.captcha_hint)
             setHintTextColor(Color.LTGRAY)
             setTextColor(Color.WHITE)
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             minHeight = dp(48)
         }
         content.addView(answer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
@@ -83,14 +95,29 @@ class CaptchaActivity : Activity() {
                 finish()
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
-        setContentView(ScrollView(this).apply { addView(content) })
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isFillViewport = true
+            setOnApplyWindowInsetsListener { v, ins ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                    v.setPadding(b.left, b.top, b.right, b.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop, ins.systemWindowInsetRight, ins.systemWindowInsetBottom)
+                }
+                ins
+            }
+            addView(content)
+        })
     }
 
     private fun createCaptchaImage(raw: String): View {
         return when (val decoded = decodeCaptchaImage(raw)) {
             is CaptchaImage.Svg -> WebView(this).apply {
                 contentDescription = getString(R.string.captcha_image_description)
-                setBackgroundColor(Color.BLACK)
+                setBackgroundColor(Color.WHITE)
+                isForceDarkAllowed = false
                 settings.javaScriptEnabled = false
                 settings.allowContentAccess = false
                 settings.allowFileAccess = false
@@ -119,7 +146,10 @@ class CaptchaActivity : Activity() {
     }
 
     override fun onDestroy() {
-        svgView?.destroy()
+        svgView?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+        }
         svgView = null
         super.onDestroy()
     }

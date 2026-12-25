@@ -34,6 +34,7 @@ class RoutesFlowDiagramView(context: Context) : View(context) {
     private val globeIcon = VectorIconDrawable(AwgIcon.NAV_SERVERS, AmoledTheme.LAVENDER, AmoledTheme.dp(context, 20f))
     private val devRect = RectF(); private val vpnRect = RectF(); private val dirRect = RectF()
     private val phoneRect = RectF(); private val path = Path()
+    init { isForceDarkAllowed = false }
 
     fun render(state: RoutesState) {
         val vpnCnt = state.vpnRulesCount()

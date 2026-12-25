@@ -1,7 +1,6 @@
 package dev.awg.suite.ui
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
@@ -115,18 +114,8 @@ class ProtectionPanelView(context: Context) : ScrollView(context) {
         refresh()
     }
 
-    private fun switchTint(checkedColor: Int, uncheckedColor: Int) = ColorStateList(
-        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-        intArrayOf(checkedColor, uncheckedColor),
-    )
-
-    private fun makeSwitch(onChanged: (Boolean) -> Unit) = Switch(context).apply {
-        thumbTintList = switchTint(AmoledTheme.MINT, AmoledTheme.TEXT_SECONDARY)
-        trackTintList = switchTint(AmoledTheme.MINT_DARK_FILL, AmoledTheme.CARD_BORDER)
-        minimumWidth = dp(AmoledTheme.MIN_TOUCH_DP); minimumHeight = dp(AmoledTheme.MIN_TOUCH_DP)
-        setOnCheckedChangeListener { _, checked ->
-            if (!updatingUi) onChanged(checked)
-        }
+    private fun makeSwitch(onChanged: (Boolean) -> Unit) = AmoledTheme.makeSwitch(context) { checked ->
+        if (!updatingUi) onChanged(checked)
     }
 
     private fun toggleCard(titleRes: Int, descRes: Int, sw: Switch) = LinearLayout(context).apply {
@@ -215,12 +204,12 @@ class ProtectionPanelView(context: Context) : ScrollView(context) {
 
     private fun renderStats(stats: FilterStatsSnapshot) {
         blockedCountTv.text = stats.blockedToday.toString()
-        queriesCountTv.text = context.getString(R.string.protection_queries_fmt, stats.totalQueries.toInt())
+        queriesCountTv.text = context.getString(R.string.protection_queries_fmt, stats.totalQueries)
         chartView.setHourlyBlocked(stats.hourlyBlocked)
         renderStatusBadge()
     }
 
-    private fun refreshStatsOnly() {
+    fun refreshStatsOnly() {
         renderStats(ProtectionStore.parseFilterStatsJson(onFetchStats?.invoke().orEmpty()))
     }
 

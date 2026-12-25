@@ -148,7 +148,7 @@ object NetworkAuditDialog {
         }
         dlg = AlertDialog.Builder(ctx).setView(wrap).create().apply {
             setOnDismissListener { runSeq++; running = false; cancelCurrent?.invoke(); cancelCurrent = null }
-            show(); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(ctx, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
+            show(); AmoledTheme.disableForceDark(this); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(ctx, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
         }
         execute()
     }

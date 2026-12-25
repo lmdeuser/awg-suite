@@ -117,7 +117,7 @@ std::string probe_latencies_json(
     for (const auto& t : targets) {
         if (clock.monotonic_ms() >= dns_deadline) break;
         in_addr a4{};
-        if (resolve_ipv4(t, net_handle, resolver_fn, a4)) {
+        if (resolve_ipv4(t, t.in_tunnel ? 0ULL : net_handle, resolver_fn, a4)) {
             resolved.push_back({t.id, a4, t.port ? t.port : std::uint16_t{443U}, t.in_tunnel});
         }
     }

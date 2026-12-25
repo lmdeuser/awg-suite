@@ -52,7 +52,10 @@ struct DirectTcpFlow {
     bool sock_connected{false};
     bool sock_eof{false};
     bool pcb_fin_rcvd{false};
+    bool pcb_fin_sent{false};
+    bool pcb_aborted{false};
     bool closing{false};
+    std::size_t pending_recved{0};
     std::vector<std::uint8_t> to_sock;
     std::vector<std::uint8_t> to_lwip;
     std::int64_t last_active_ms{0};
@@ -80,6 +83,8 @@ struct LocalDnsTcpConn {
     std::vector<std::uint8_t> rx_buf;
     std::vector<std::uint8_t> tx_buf;
     bool closing{false};
+    bool client_eof{false};
+    std::size_t pending_queries{0};
     TunBridge::Impl* owner{nullptr};
 };
 

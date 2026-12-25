@@ -121,7 +121,7 @@ object DnsLogDialog {
             addView(footer, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(ctx, 10f) })
         }
         dlg = AlertDialog.Builder(ctx).setView(body).create().apply {
-            show(); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(ctx, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
+            show(); AmoledTheme.disableForceDark(this); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(ctx, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
         }
     }
 

@@ -36,8 +36,7 @@ def scan_files(files: list[Path]) -> tuple[set[str], list[str]]:
                 if banned in line:
                     banned_hits.append(f"{rel}:{lineno}: banned proprietary/telemetry SDK reference: {banned}")
             if f.suffix in {".kt", ".java"}:
-                m = re.search(r"\bandroid\.([A-Za-z0-9_.]+)", line)
-                if m:
+                for m in re.finditer(r"\bandroid\.([A-Za-z0-9_.]+)", line):
                     used.add(m.group(1))
             if f.suffix in {".cpp", ".hpp"}:
                 for m in re.finditer(r"\bAWG_JNI\s*\(\s*([A-Za-z0-9_]+)", line):

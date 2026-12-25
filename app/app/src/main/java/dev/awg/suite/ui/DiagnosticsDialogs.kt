@@ -100,6 +100,6 @@ object DiagnosticsDialogs {
             addView(ScrollView(c).apply { addView(content, LinearLayout.LayoutParams(mp, wc)) }, LinearLayout.LayoutParams(mp, wc))
             addView(closeBtn, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(c, 10f) })
         }
-        dlg = AlertDialog.Builder(c).setView(wrap).create().apply { show(); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(c, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER)) }
+        dlg = AlertDialog.Builder(c).setView(wrap).create().apply { show(); AmoledTheme.disableForceDark(this); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(c, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER)) }
     }
 }

@@ -48,6 +48,18 @@ struct JsonRd {
     std::string_view sv; std::size_t pos{0};
     void ws() noexcept { while (pos < sv.size() && (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' || sv[pos] == '\n')) ++pos; }
     bool eat(char c) noexcept { return ws(), pos < sv.size() && sv[pos] == c && (++pos, true); }
+    bool hex4(std::uint32_t& v) noexcept {
+        if (pos + 4 > sv.size()) return false;
+        v = 0;
+        for (int k = 0; k < 4; ++k) {
+            const char c = sv[pos++]; v <<= 4U;
+            if (c >= '0' && c <= '9') v |= static_cast<std::uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= static_cast<std::uint32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v |= static_cast<std::uint32_t>(c - 'A' + 10);
+            else return false;
+        }
+        return true;
+    }
     bool str(std::string& o) {
         if (!eat('"')) return false;
         for (o.clear(); pos < sv.size();) {
@@ -58,6 +70,18 @@ struct JsonRd {
             const char e = sv[pos++];
             if (e == '"' || e == '\\' || e == '/') o.push_back(e);
             else if (e == 'n' || e == 'r' || e == 't' || e == 'b' || e == 'f') o.push_back(e == 'n' ? '\n' : (e == 'r' ? '\r' : (e == 't' ? '\t' : (e == 'b' ? '\b' : '\f'))));
+            else if (e == 'u') {
+                std::uint32_t cp = 0, lo = 0; if (!hex4(cp)) return false;
+                if (cp >= 0xD800U && cp <= 0xDBFFU) {
+                    if (pos + 2 > sv.size() || sv[pos] != '\\' || sv[pos + 1] != 'u') return false;
+                    pos += 2; if (!hex4(lo) || lo < 0xDC00U || lo > 0xDFFFU) return false;
+                    cp = 0x10000U + (((cp - 0xD800U) << 10U) | (lo - 0xDC00U));
+                } else if (cp >= 0xDC00U && cp <= 0xDFFFU) return false;
+                if (cp <= 0x7FU) o.push_back(static_cast<char>(cp));
+                else if (cp <= 0x7FFU) { o.push_back(static_cast<char>(0xC0U | (cp >> 6U))); o.push_back(static_cast<char>(0x80U | (cp & 0x3FU))); }
+                else if (cp <= 0xFFFFU) { o.push_back(static_cast<char>(0xE0U | (cp >> 12U))); o.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU))); o.push_back(static_cast<char>(0x80U | (cp & 0x3FU))); }
+                else { o.push_back(static_cast<char>(0xF0U | (cp >> 18U))); o.push_back(static_cast<char>(0x80U | ((cp >> 12U) & 0x3FU))); o.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU))); o.push_back(static_cast<char>(0x80U | (cp & 0x3FU))); }
+            }
             else return false;
         }
         return false;
@@ -115,6 +139,8 @@ void MutablePolicyDecider::update_rules(policy::Rules rules) {
 }
 bool MutablePolicyDecider::configure_from_json(std::string_view json_text) {
     JsonRd r{json_text, 0}; policy::Rules next;
+    std::vector<policy::DomainRule> prev_domains;
+    bool saw_domains = false;
     std::uint32_t tun_ipv4_u32 = 0;
     {
         std::lock_guard<std::mutex> lock(mtx_);
@@ -126,6 +152,7 @@ bool MutablePolicyDecider::configure_from_json(std::string_view json_text) {
         next.vpn_ips = rules_.vpn_ips;
         next.direct_ips = rules_.direct_ips;
         next.ru_ips = rules_.ru_ips;
+        prev_domains = rules_.domains;
     }
     auto parse_ip_list = [&](std::vector<std::uint32_t>& out) -> bool {
         out.clear();
@@ -173,11 +200,11 @@ bool MutablePolicyDecider::configure_from_json(std::string_view json_text) {
                 !hu || uid < std::numeric_limits<std::int32_t>::min() || uid > std::numeric_limits<std::int32_t>::max() || !parse_dir(dir, d)) return false;
             return next.apps.push_back({static_cast<std::int32_t>(uid), d}), true;
         });
-        if (k == "domains") return r.arr([&] {
+        if (k == "domains") { saw_domains = true; return r.arr([&] {
             std::string suf, dir; Direction d{};
             if (!r.obj([&](const std::string& fk) { return fk == "suffix" ? r.str(suf) : (fk == "dir" ? r.str(dir) : r.skip(0)); })) return false;
             suf = lower_trim(suf, true); return !suf.empty() && parse_dir(dir, d) && (next.domains.push_back({std::move(suf), d}), true);
-        });
+        }); }
         if (k == "cidrs") return r.arr([&] {
             std::string cidr, dir; policy::Network net{}; Direction d{};
             if (!r.obj([&](const std::string& fk) { return fk == "cidr" ? r.str(cidr) : (fk == "dir" ? r.str(dir) : r.skip(0)); }) ||
@@ -187,6 +214,10 @@ bool MutablePolicyDecider::configure_from_json(std::string_view json_text) {
         return r.skip(0);
     });
     r.ws(); if (!ok || r.pos != json_text.size()) return false;
+    if (!saw_domains) next.domains = std::move(prev_domains);
+    else if (next.domains != prev_domains) { next.vpn_ips.clear(); next.direct_ips.clear(); }
+    if (!next.ru_tld_bypass) { next.ru_ips.clear(); next.auto_ru_domains.clear(); }
+    if (next.tunnel_active && next.tunnel_dns.empty()) next.tunnel_dns.push_back(0x01010101U);
     if (next.bypass_lan && next.local.empty()) {
         if (!next.tunnel_active) {
             next.local.push_back({0x0a000000U, 0xff000000U});  // 10.0.0.0/8
@@ -281,10 +312,12 @@ ports::Decision MutablePolicyDecider::decide(const ports::FlowKey& flow) const n
         }
     }
     const auto dec = eng->decide(flow);
-    if (ks_offline && dec.dir != Direction::Local && std::string_view(dec.rule) != "own_upstream_dot") {
+    const std::string_view rl(dec.rule);
+    const bool own_dns = (rl == "own_upstream_dot" || rl == "tunnel_internal_dns");
+    if (ks_offline && dec.dir != Direction::Local && !own_dns) {
         return {Direction::Block, "kill_switch_block"};
     }
-    if (block_doh && hit_doh && dec.dir != Direction::Local && std::string_view(dec.rule) != "own_upstream_dot") {
+    if (block_doh && hit_doh && dec.dir != Direction::Local && !own_dns) {
         return {Direction::Block, "client_doh_block"};
     }
     return dec;
@@ -319,9 +352,10 @@ std::string MutablePolicyDecider::explain_json(std::string_view domain_or_ip, st
         }
         if (!hit) dec = eng->decide({0U, dst_port, proto, uid});
     }
-    if (r.kill_switch && !r.tunnel_active && dec.dir != Direction::Local && std::string_view(dec.rule) != "own_upstream_dot") {
+    const bool own_dns = (std::string_view(dec.rule) == "own_upstream_dot" || std::string_view(dec.rule) == "tunnel_internal_dns");
+    if (r.kill_switch && !r.tunnel_active && dec.dir != Direction::Local && !own_dns) {
         dec = {Direction::Block, "kill_switch_block"};
-    } else if (block_doh && hit_doh && dec.dir != Direction::Local && std::string_view(dec.rule) != "own_upstream_dot") {
+    } else if (block_doh && hit_doh && dec.dir != Direction::Local && !own_dns) {
         dec = {Direction::Block, "client_doh_block"};
     }
     std::string out = "{\"target\":"; json_esc(out, domain_or_ip); out += ",\"is_ip\":"; out += (is_ip ? "true" : "false"); out += ",\"direction\":"; json_esc(out, dir_name(dec.dir));
@@ -342,6 +376,25 @@ bool FilteredAsyncResolver::resolve_wire_async(std::span<const std::uint8_t> que
             auto rep = pre.is_blocked() ? filter::DnsFilterEngine::build_block_reply(query, block_ttl_)
                                         : filter::DnsFilterEngine::build_rewrite_reply(query, pre);
             record_hit(filter_, clock_, t0, qv->qname, qv->qtype, pre); if (cb) cb(std::move(rep)); return true;
+        }
+        if (pre.is_rewritten() && pre.rewrite_cname.has_value()) {
+            if (qv->qtype == 5U) {
+                pre.rewrite_rrs.push_back({5U, block_ttl_, *pre.rewrite_cname});
+                auto rep = filter::DnsFilterEngine::build_rewrite_reply(query, pre);
+                record_hit(filter_, clock_, t0, qv->qname, qv->qtype, pre); if (cb) cb(std::move(rep)); return true;
+            }
+            auto uq = filter::DnsFilterEngine::build_cname_target_query(query, *pre.rewrite_cname);
+            if (!uq.empty()) {
+                std::vector<std::uint8_t> qcopy(query.begin(), query.end()); std::weak_ptr<int> weak = alive_;
+                return upstream_.resolve_wire_async(uq, [weak, this, qcopy = std::move(qcopy), qv = std::move(qv), pre = std::move(pre), t0, cb = std::move(cb)](std::vector<std::uint8_t> rep) mutable {
+                    if (!rep.empty()) rep = filter::DnsFilterEngine::merge_cname_rewrite_reply(qcopy, *pre.rewrite_cname, rep, block_ttl_);
+                    if (!weak.expired() && qv.has_value()) {
+                        if (policy_ != nullptr && !rep.empty()) policy_->learn_answer(qv->qname, rep);
+                        if (filter_.enabled()) record_hit(filter_, clock_, t0, qv->qname, qv->qtype, pre);
+                    }
+                    if (cb) cb(std::move(rep));
+                });
+            }
         }
     }
     std::vector<std::uint8_t> qcopy(query.begin(), query.end()); std::weak_ptr<int> weak = alive_;

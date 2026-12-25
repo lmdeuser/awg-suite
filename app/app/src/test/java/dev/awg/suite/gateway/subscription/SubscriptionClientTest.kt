@@ -204,9 +204,22 @@ class SubscriptionClientTest {
 
     @Test
     fun nativeConfigAndRenewalFollowKeyLifecycle() {
-        val raw = "[Interface]\nPrivateKey = \${WIREGUARD_CLIENT_PRIVATE_KEY}\n"
-        val native = client("{\"format\":\"conf\",\"native_config\":${raw.jsonString()}}").fetchNativeConfig("de", "awg")
+        val raw = "[Interface]\nPrivateKey = \${WIREGUARD_CLIENT_PRIVATE_KEY}\nDNS = \$PRIMARY_DNS, \$SECONDARY_DNS\n"
+        var sentProto = ""
+        val nativeClient = SubscriptionClient(
+            post = { ep, payload, _ ->
+                sentProto = SubscriptionJson.string(SubscriptionJson.parseObject(payload), "service_protocol")
+                val key = if (ep == "v1/config") "config" else "native_config"
+                envelope("{\"format\":\"conf\",\"dns1\":\"1.1.1.1\",\"dns2\":\"1.0.0.1\",\"$key\":${raw.jsonString()}}")
+            },
+            keyFactory = { X25519KeyPair("priv".encodeToByteArray(), "pub") },
+        )
+        val native = nativeClient.fetchNativeConfig("de", "AWG 3.1")
+        assertEquals("awg", sentProto)
         assertTrue(native.contains("PrivateKey = priv"))
+        assertTrue(native.contains("DNS = 1.1.1.1, 1.0.0.1"))
+        val bareSuccess = nativeClient.fetchConfig("de", "AWG 3.1") as ConfigSuccess
+        assertTrue(bareSuccess.rawConfig.contains("DNS = 1.1.1.1, 1.0.0.1"))
         val now = 1_700_000_000L
         val boundary = SubscriptionClient(nowEpochSec = { now })
         assertTrue(boundary.isKeyExpiringSoon("2023-11-14T22:13:20Z", now - 3600))

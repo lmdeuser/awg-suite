@@ -28,6 +28,7 @@ public:
     bool set_option(std::string_view key, std::string_view val) noexcept;
     bool zone_add(std::string_view zone, std::string_view type) noexcept;
     bool add_ta_autr(std::string_view path) noexcept;
+    bool add_ta_file(std::string_view path) noexcept;
     bool configure_from_text(std::string_view config_text, std::string_view state_dir) noexcept;
     bool resolve_event(std::string_view qname, int rrtype, int rrclass, ResolveCallback cb) noexcept;
     bool flush_negative() noexcept;

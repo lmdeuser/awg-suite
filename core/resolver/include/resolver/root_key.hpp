@@ -37,5 +37,6 @@ private:
 
 std::string_view module_config(DnssecState s) noexcept;
 std::string_view status_label(DnssecState s) noexcept;
-bool apply_dnssec_to_context(UnboundEventContext& ctx, DnssecState state, std::string_view root_key_path) noexcept;
+bool apply_dnssec_to_context(UnboundEventContext& ctx, DnssecState state, std::string_view root_key_path,
+                             bool writable_autr = true) noexcept;
 }  // namespace awgcore::resolver

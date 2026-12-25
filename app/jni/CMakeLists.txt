@@ -10,6 +10,12 @@ set(AWG_GO_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/awgbridge")
 set(AWG_GO_HDR_SO "${AWG_GO_OUT_DIR}/libawgbridge.so")
 set(AWG_GO_HEADER "${AWG_GO_OUT_DIR}/libawgbridge.h")
 file(GLOB AWG_GO_SOURCES CONFIGURE_DEPENDS "${AWG_GO_DIR}/*.go")
+list(FILTER AWG_GO_SOURCES EXCLUDE REGEX "_test\\.go$")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/MANIFEST"
+    "${AWG_GO_DIR}/go.mod"
+    "${AWG_GO_DIR}/go.sum"
+)
 
 execute_process(
     COMMAND "${AWG_PY_BIN}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/build_vendor_go.py"
@@ -76,7 +82,7 @@ add_custom_command(
         "GOSUMDB=off"
         "GOFLAGS=-buildvcs=false"
         "${AWG_GO_BIN}" build -buildmode=c-shared -trimpath -o "${AWG_GO_HDR_SO}" .
-    DEPENDS "${AWG_GO_DIR}/go.mod" ${AWG_GO_SOURCES}
+    DEPENDS "${AWG_GO_DIR}/go.mod" "${AWG_GO_DIR}/go.sum" ${AWG_GO_SOURCES}
     WORKING_DIRECTORY "${AWG_GO_DIR}"
     COMMENT "Generating Go c-shared header libawgbridge.h (android/${AWG_GOARCH})"
     VERBATIM
@@ -104,21 +110,23 @@ elseif(AWG_ANDROID_HWASAN)
 endif()
 
 set(AWG_STUB_C "${CMAKE_CURRENT_BINARY_DIR}/awgcore_stub.c")
-file(WRITE "${AWG_STUB_C}" "void awgcore_cmake_stub(void) {}\n")
+if(NOT EXISTS "${AWG_STUB_C}")
+    file(WRITE "${AWG_STUB_C}" "void awgcore_cmake_stub(void) {}\n")
+endif()
 add_library(awgcore SHARED "${AWG_STUB_C}")
 if(AWG_ENABLE_RESOLVER)
-    add_dependencies(awgcore awgcore_jni awgbridge_gen awg_awg awg_netstack awg_net awg_bootstrap awg_resolver ${AWG_VENDOR_DNS_TARGET})
-    set_target_properties(awgcore PROPERTIES LINK_DEPENDS "$<TARGET_FILE:awgcore_jni>;${AWG_GO_HEADER};$<TARGET_FILE:awg_awg>;$<TARGET_FILE:awg_netstack>;$<TARGET_FILE:awg_net>;$<TARGET_FILE:awg_bootstrap>;$<TARGET_FILE:awg_resolver>;$<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::unbound,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::event_core,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::ssl,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::crypto,IMPORTED_LOCATION>")
+    add_dependencies(awgcore awgcore_jni awgbridge_gen awg_awg awg_netstack awg_net awg_bootstrap awg_resolver)
+    set_target_properties(awgcore PROPERTIES LINK_DEPENDS "$<TARGET_FILE:awgcore_jni>;${AWG_GO_HEADER};${AWG_GO_HDR_SO};$<TARGET_FILE:awg_awg>;$<TARGET_FILE:awg_netstack>;$<TARGET_FILE:awg_net>;$<TARGET_FILE:awg_bootstrap>;$<TARGET_FILE:awg_resolver>;$<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::unbound,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::event_core,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::ssl,IMPORTED_LOCATION>;$<TARGET_PROPERTY:awg::crypto,IMPORTED_LOCATION>")
     set(AWG_RESOLVER_EXTLIBS "$<TARGET_FILE:awg_bootstrap> $<TARGET_FILE:awg_resolver> $<TARGET_PROPERTY:awg::unbound,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::event_core,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ssl,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::crypto,IMPORTED_LOCATION>")
 else()
     add_dependencies(awgcore awgcore_jni awgbridge_gen awg_awg awg_netstack awg_net awg_resolver)
-    set_target_properties(awgcore PROPERTIES LINK_DEPENDS "$<TARGET_FILE:awgcore_jni>;${AWG_GO_HEADER};$<TARGET_FILE:awg_awg>;$<TARGET_FILE:awg_netstack>;$<TARGET_FILE:awg_net>;$<TARGET_FILE:awg_resolver>;$<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION>")
+    set_target_properties(awgcore PROPERTIES LINK_DEPENDS "$<TARGET_FILE:awgcore_jni>;${AWG_GO_HEADER};${AWG_GO_HDR_SO};$<TARGET_FILE:awg_awg>;$<TARGET_FILE:awg_netstack>;$<TARGET_FILE:awg_net>;$<TARGET_FILE:awg_resolver>;$<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION>")
     set(AWG_RESOLVER_EXTLIBS "$<TARGET_FILE:awg_resolver>")
 endif()
 
 add_dependencies(awgcore awg_service awg_filter awg_feed awg_horizon awg_policy awg_gateway awg_resolver)
 set_property(TARGET awgcore APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:awg_service>" "$<TARGET_FILE:awg_filter>" "$<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION>" "$<TARGET_FILE:awg_feed>" "$<TARGET_FILE:awg_horizon>" "$<TARGET_FILE:awg_policy>" "$<TARGET_FILE:awg_gateway>" "$<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION>")
-set(AWG_EXTLDFLAGS "${AWG_SAN_FLAG} -static-libstdc++ -Wl,--whole-archive $<TARGET_FILE:awgcore_jni> -Wl,--no-whole-archive $<TARGET_FILE:awg_service> $<TARGET_FILE:awg_filter> $<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION> $<TARGET_FILE:awg_feed> $<TARGET_FILE:awg_horizon> $<TARGET_FILE:awg_policy> $<TARGET_FILE:awg_gateway> $<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION> $<TARGET_FILE:awg_awg> $<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION> -lz -lm $<TARGET_FILE:awg_netstack> $<TARGET_FILE:awg_net> $<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION> ${AWG_RESOLVER_EXTLIBS} ${ANDROID_LOG_LIB} ${ANDROID_SYS_LIB} -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now ${AWG_PAGE_LDFLAG}")
+set(AWG_EXTLDFLAGS "-Wl,-soname,libawgcore.so ${AWG_SAN_FLAG} -static-libstdc++ -Wl,--whole-archive $<TARGET_FILE:awgcore_jni> -Wl,--no-whole-archive $<TARGET_FILE:awg_service> $<TARGET_FILE:awg_filter> $<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION> $<TARGET_FILE:awg_feed> $<TARGET_FILE:awg_horizon> $<TARGET_FILE:awg_policy> $<TARGET_FILE:awg_gateway> $<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION> $<TARGET_FILE:awg_awg> $<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION> -lz -lm $<TARGET_FILE:awg_netstack> $<TARGET_FILE:awg_net> $<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION> ${AWG_RESOLVER_EXTLIBS} ${ANDROID_LOG_LIB} ${ANDROID_SYS_LIB} -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now ${AWG_PAGE_LDFLAG}")
 add_custom_command(
     TARGET awgcore POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${AWG_GOTMPDIR}" "${AWG_GOCACHE}" "${AWG_GOPATH}"

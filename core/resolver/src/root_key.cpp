@@ -1,6 +1,7 @@
 #include "resolver/root_key.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -9,6 +10,7 @@
 namespace awgcore::resolver {
 namespace {
 constexpr std::size_t kMaxRootKeyBytes = 1024U * 1024U;
+std::atomic<std::uint64_t> g_rk_seq{0};
 bool set_err(std::string* err, std::string_view msg) noexcept { if (err) *err = std::string(msg); return false; }
 bool safe_path(std::string_view p) noexcept {
     if (p.empty() || p.front() == '-') return false;
@@ -57,8 +59,7 @@ bool RootKeyManager::ensure_initialized(std::string_view asset_bytes, std::strin
             if (off == cur.size() && has_anchor_token(cur, false)) return true;
         }
     } else if (errno != ENOENT) return set_err(err, "lstat failed");
-    const std::string tmp = dest + ".tmp." + std::to_string(::getpid());
-    ::unlink(tmp.c_str());
+    const std::string tmp = dest + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(g_rk_seq.fetch_add(1, std::memory_order_relaxed));
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return set_err(err, "open temp root.key failed");
     std::size_t off = 0;
@@ -119,9 +120,11 @@ std::string_view status_label(DnssecState s) noexcept {
     }
     return "disabled";
 }
-bool apply_dnssec_to_context(UnboundEventContext& ctx, DnssecState state, std::string_view root_key_path) noexcept {
+bool apply_dnssec_to_context(UnboundEventContext& ctx, DnssecState state, std::string_view root_key_path,
+                             bool writable_autr) noexcept {
     if (!ctx.ok() || !ctx.set_option("module-config:", module_config(state))) return false;
-    if (state == DnssecState::Enforcing && (root_key_path.empty() || !ctx.add_ta_autr(root_key_path))) return false;
+    if (state == DnssecState::Enforcing &&
+        (root_key_path.empty() || !(writable_autr ? ctx.add_ta_autr(root_key_path) : ctx.add_ta_file(root_key_path)))) return false;
     return true;
 }
 }  // namespace awgcore::resolver

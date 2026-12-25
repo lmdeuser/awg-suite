@@ -37,6 +37,12 @@ data class RoutesState(
 object RoutesStore {
     private const val PREFS_NAME = "awg_routes_ui"
     private const val PROT_PREFS = "awg_protection_ui"
+    private const val CANDIDATE_CACHE_TTL_MS = 30_000L
+    private val candidateLock = Any()
+    @Volatile private var cachedCandidates: List<String>? = null
+    @Volatile private var cachedCandidatesAtMs: Long = 0L
+
+    fun invalidatePackageCache() { synchronized(candidateLock) { cachedCandidates = null; cachedCandidatesAtMs = 0L } }
 
     fun parseLines(raw: String): List<String> =
         raw.lineSequence().map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct().toList()
@@ -146,15 +152,23 @@ object RoutesStore {
             .putString("policy_json", policyJson).putBoolean("ru_tld_bypass", ruBypass).apply()
     }
 
-    fun resolveCandidatePackages(ctx: Context): List<String> = runCatching {
-        val pm = ctx.packageManager; val selfPkg = ctx.packageName
-        pm.getInstalledApplications(0).mapNotNull { info ->
-            val pkg = info.packageName
-            if (pkg == selfPkg || SmartAppClassifier.classify(pkg) == SmartRouteHint.UNKNOWN) return@mapNotNull null
-            if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 && pm.getLaunchIntentForPackage(pkg) == null) return@mapNotNull null
-            pkg
+    fun resolveCandidatePackages(ctx: Context): List<String> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        cachedCandidates?.let { cached ->
+            if (now - cachedCandidatesAtMs < CANDIDATE_CACHE_TTL_MS) return cached
         }
-    }.getOrDefault(emptyList())
+        val fresh = runCatching {
+            val pm = ctx.packageManager; val selfPkg = ctx.packageName
+            pm.getInstalledApplications(0).mapNotNull { info ->
+                val pkg = info.packageName
+                if (pkg == selfPkg || SmartAppClassifier.classify(pkg) == SmartRouteHint.UNKNOWN) return@mapNotNull null
+                if ((info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 && pm.getLaunchIntentForPackage(pkg) == null) return@mapNotNull null
+                pkg
+            }
+        }.getOrDefault(emptyList())
+        synchronized(candidateLock) { cachedCandidates = fresh; cachedCandidatesAtMs = now }
+        return fresh
+    }
 
     @Suppress("DEPRECATION")
     fun resolveInstalledApps(ctx: Context): List<AppEntry> = runCatching {

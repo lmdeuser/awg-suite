@@ -110,6 +110,7 @@ bool parse_ipv4_packet(std::span<const std::uint8_t> pkt, ParsedIpv4& out) noexc
 std::vector<std::uint8_t> build_ipv4_udp(std::uint32_t src_ip, std::uint16_t src_port,
                                          std::uint32_t dst_ip, std::uint16_t dst_port,
                                          std::span<const std::uint8_t> payload) noexcept {
+    if (payload.size() > 65507U) return {};
     std::vector<std::uint8_t> p(28U + payload.size(), 0U);
     p[0] = 0x45U;
     wr_u16(p, 2U, static_cast<std::uint16_t>(p.size()));
@@ -164,7 +165,7 @@ std::vector<std::uint8_t> build_ipv4_icmp_unreach(std::span<const std::uint8_t> 
 
 std::vector<std::uint8_t> build_ipv4_icmp_echo(std::uint32_t src_ip, std::uint32_t dst_ip,
                                                std::uint16_t icmp_id, std::span<const std::uint8_t> icmp_body) noexcept {
-    if (icmp_body.size() < 8U) return {};
+    if (icmp_body.size() < 8U || icmp_body.size() > 65515U) return {};
     std::vector<std::uint8_t> r(20U + icmp_body.size(), 0U);
     r[0] = 0x45U; wr_u16(r, 2U, static_cast<std::uint16_t>(r.size()));
     r[8] = 64U; r[9] = 1U;

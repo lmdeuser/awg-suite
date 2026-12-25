@@ -69,4 +69,28 @@ TEST(UnboundCtxTest, FlushRequiresFinalizedContextAndTracksCount) {
     EXPECT_TRUE(called); ASSERT_GE(got.packet.size(), 12U); EXPECT_EQ(got.packet[3] & 0x0FU, 3U);
     std::filesystem::remove_all(state_dir);
 }
+TEST(UnboundCtxTest, ReentrantFlushInCallbackAndReadOnlyTaFile) {
+    EventLoop loop; ASSERT_TRUE(loop.ok() && loop.on_loop_thread());
+    const auto state_dir = std::filesystem::temp_directory_path() / ("ubta-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(state_dir);
+    const auto rk = state_dir / "root.key";
+    {
+        FILE* f = ::fopen(rk.c_str(), "wb");
+        ASSERT_NE(f, nullptr);
+        constexpr char kDs[] = ". IN DS 20326 8 2 E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D\n";
+        (void)::fwrite(kDs, 1, sizeof(kDs) - 1, f);
+        ::fclose(f);
+    }
+    UnboundEventContext ctx(loop, CacheProfile::Secondary256k512k, true, ProtectMode::TunnelLoopback);
+    ASSERT_TRUE(ctx.ok());
+    EXPECT_TRUE(ctx.add_ta_file(rk.string()));
+    ASSERT_TRUE(ctx.zone_add("use-application-dns.net.", "always_nxdomain"));
+    bool flushed = false;
+    EXPECT_TRUE(ctx.resolve_event("use-application-dns.net.", 1, 1, [&](ResolveResult) {
+        flushed = ctx.flush_negative();
+    }));
+    EXPECT_TRUE(flushed);
+    EXPECT_EQ(ctx.flush_count(), 1U);
+    std::filesystem::remove_all(state_dir);
+}
 }  // namespace

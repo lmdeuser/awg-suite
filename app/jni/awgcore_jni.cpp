@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstring>
 #include <jni.h>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <netdb.h>
@@ -74,6 +75,7 @@ JavaVM* g_jvm = nullptr;
 jobject g_protector = nullptr;
 jmethodID g_protect_mid = nullptr;
 
+std::uint64_t to_net_handle(jlong h) noexcept { return h != 0 ? static_cast<std::uint64_t>(h) : 0ULL; }
 std::string to_std_str(JNIEnv* env, jstring s) noexcept {
     if (!s) return {};
     const char* p = env->GetStringUTFChars(s, nullptr);
@@ -361,11 +363,12 @@ std::vector<std::string> android_resolve_for_net(std::string_view host, bool dis
 }
 #endif
 std::string bootstrap_resolve_host_for_nh(const std::string& host, awgcore::ports::IProtectFd& prot,
-                                          std::uint64_t nh, const std::string& state_dir) {
+                                          std::uint64_t nh, const std::string& state_dir, bool disable_ipv6 = true) {
 #ifdef AWG_HAS_RESOLVER
     in_addr a4{}; in6_addr a6{};
     if (::inet_pton(AF_INET, host.c_str(), &a4) == 1 || ::inet_pton(AF_INET6, host.c_str(), &a6) == 1) return host;
     awgcore::bootstrap::BootstrapOptions opts;
+    opts.disable_ipv6 = disable_ipv6;
     if (!state_dir.empty()) {
         const std::string ca = state_dir + "/system-ca-bundle.pem";
         if (::access(ca.c_str(), R_OK) == 0) opts.ca_bundle_path = ca;
@@ -376,13 +379,17 @@ std::string bootstrap_resolve_host_for_nh(const std::string& host, awgcore::port
     opts.os_resolver = [nh](std::string_view h, bool dv6) { return android_resolve_for_net(h, dv6, nh); };
     const auto res = awgcore::bootstrap::resolve_endpoint_bootstrap(host, prot, nh, opts);
     if (res.ok && !res.ips.empty()) return res.ips.front();
+    if (nh != 0ULL) {
+        const auto fallback_ips = android_resolve_for_net(host, disable_ipv6, nh);
+        if (!fallback_ips.empty()) return fallback_ips.front();
+    }
 #else
-    (void)prot; (void)nh; (void)state_dir;
+    (void)prot; (void)nh; (void)state_dir; (void)disable_ipv6;
 #endif
     return host;
 }
 std::string resolve_uapi_endpoints(const std::string& uapi, awgcore::ports::IProtectFd& prot,
-                                   std::uint64_t nh, const std::string& state_dir) {
+                                   std::uint64_t nh, const std::string& state_dir, bool disable_ipv6 = true) {
 #ifdef AWG_HAS_RESOLVER
     std::string out; out.reserve(uapi.size() + 64U);
     for (std::size_t pos = 0; pos < uapi.size();) {
@@ -396,7 +403,7 @@ std::string resolve_uapi_endpoints(const std::string& uapi, awgcore::ports::IPro
                 const std::string host(ep.substr(0, colon)), port(ep.substr(colon + 1));
                 in_addr a4{};
                 if (::inet_pton(AF_INET, host.c_str(), &a4) != 1) {
-                    const std::string ip = bootstrap_resolve_host_for_nh(host, prot, nh, state_dir);
+                    const std::string ip = bootstrap_resolve_host_for_nh(host, prot, nh, state_dir, disable_ipv6);
                     if (ip != host) {
                         out += (ip.find(':') != std::string::npos) ? ("endpoint=[" + ip + "]:" + port + "\n") : ("endpoint=" + ip + ":" + port + "\n");
                         continue;
@@ -408,7 +415,7 @@ std::string resolve_uapi_endpoints(const std::string& uapi, awgcore::ports::IPro
     }
     return out;
 #else
-    (void)prot; (void)nh; (void)state_dir; return uapi;
+    (void)prot; (void)nh; (void)state_dir; (void)disable_ipv6; return uapi;
 #endif
 }
 std::atomic<bool> g_horizon_trusted{false};
@@ -599,11 +606,12 @@ std::vector<std::uint8_t> build_wire_query(std::string_view qname, int qtype) no
 }
 std::unique_ptr<UnboundEventContext> setup_unbound_ctx(
     EventLoop& loop, CacheProfile prof, bool disable_v6, JniProtectFd& prot, std::uint64_t nh,
-    const TlsPinningResult& pin, const std::string& sdir, const std::string& rk, bool enforce_dnssec, std::string_view ohost) noexcept {
+    const TlsPinningResult& pin, const std::string& sdir, const std::string& rk, bool enforce_dnssec,
+    std::string_view ohost, bool writable_autr = true) noexcept {
     auto ctx = std::make_unique<UnboundEventContext>(loop, prof, disable_v6, ProtectMode::DirectProtected, &prot, nh ? nh : 1ULL);
     GuardConfig gcfg; gcfg.disable_ipv6 = disable_v6;
     if (!ctx->ok() || !ctx->configure_from_text(build_ub_cfg(pin, disable_v6, ohost), sdir) ||
-        (enforce_dnssec && !apply_dnssec_to_context(*ctx, DnssecState::Enforcing, rk)) || !apply_unbound_guards(*ctx, gcfg)) return nullptr;
+        (enforce_dnssec && !apply_dnssec_to_context(*ctx, DnssecState::Enforcing, rk, writable_autr)) || !apply_unbound_guards(*ctx, gcfg)) return nullptr;
     return ctx;
 }
 struct WireWait { std::mutex mu; std::condition_variable cv; bool done{false}, cancelled{false}; std::vector<std::uint8_t> rep; };
@@ -651,11 +659,8 @@ std::string build_tunnel_ub_cfg(const TlsPinningResult& pin, bool disable_v6, st
         const std::string_view tok = trim((comma == std::string_view::npos) ? tunnel_dns.substr(p) : tunnel_dns.substr(p, comma - p));
         p = (comma == std::string_view::npos) ? tunnel_dns.size() : (comma + 1U);
         if (tok.empty() || tok.size() > 256U) continue;
-        in_addr a4{};
-        if (tok.find('@') == std::string_view::npos && tok.find('#') == std::string_view::npos &&
-            tok.find(':') == std::string_view::npos && ::inet_pton(AF_INET, std::string(tok).c_str(), &a4) == 1) {
-            plain_addrs.push_back(std::string(tok) + "@53");
-        } else if (auto u = parse_upstream_spec(tok)) {
+        if (auto u = parse_upstream_spec(tok)) {
+            if (disable_v6 && u->ip.find(':') != std::string::npos) continue;
             if (u->is_dot()) dot_addrs.push_back(u->to_unbound_addr());
             else plain_addrs.push_back(u->ip + "@" + std::to_string(u->port.value_or(53U)));
         }
@@ -762,67 +767,26 @@ private:
 extern "C" {
 
 JNIEXPORT jint JNICALL AWG_JNI(nativeImportProfile)(JNIEnv* env, jobject, jstring input, jstring hint) {
-    if (!input || !hint || env->GetStringLength(input) > 4 * 1024 * 1024 ||
-        env->GetStringLength(hint) > 1024) return -1;
-
-    // JNI modified UTF-8 cannot represent supplementary characters as standard UTF-8.
-    const auto cls = env->GetObjectClass(input);
-    if (!cls) return -1;
-    const auto encode = env->GetMethodID(cls, "getBytes", "(Ljava/lang/String;)[B");
-    if (!encode) return -1;
-    const auto charset = env->NewStringUTF("UTF-8");
-    if (!charset) return -1;
-    const auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(input, encode, charset));
-    if (env->ExceptionCheck() || !bytes) return -1;
-    const auto length = env->GetArrayLength(bytes);
-    if (length <= 0 || length > 4 * 1024 * 1024) return -1;
-    std::string text(static_cast<std::size_t>(length), 0);
-    env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(text.data()));
-    if (env->ExceptionCheck()) return -1;
-    const char* name = env->GetStringUTFChars(hint, nullptr);
-    if (!name) return -1;
-    const auto profile = awgcore::awg::import_profile_auto(text, name, {.awg_go_cps_strict = true});
-    env->ReleaseStringUTFChars(hint, name);
-    return profile ? static_cast<jint>(profile.value.peers.size()) : -1;
+    if (!input || !hint) return -1;
+    bool ok_in = false, ok_h = false;
+    std::string text = to_utf8_str(env, input, 4U * 1024U * 1024U, &ok_in);
+    const std::string name = to_utf8_str(env, hint, 1024U, &ok_h);
+    if (!ok_in || !ok_h || text.empty()) { awgcore::gateway::secure_clear(text); return -1; }
+    auto profile = awgcore::awg::import_profile_auto(text, name, {.awg_go_cps_strict = true});
+    awgcore::gateway::secure_clear(text);
+    if (!profile) return -1;
+    awgcore::gateway::secure_clear(profile.value.interface.private_key);
+    for (auto& peer : profile.value.peers) if (peer.preshared_key) awgcore::gateway::secure_clear(*peer.preshared_key);
+    return static_cast<jint>(profile.value.peers.size());
 }
 
 JNIEXPORT jstring JNICALL AWG_JNI(nativeProfileToUapi)(JNIEnv* env, jobject, jstring input, jstring hint) {
-    if (!input || !hint || env->GetStringLength(input) > 4 * 1024 * 1024 ||
-        env->GetStringLength(hint) > 1024 || env->GetStringUTFLength(hint) > 1024) return nullptr;
-
-    // JNI modified UTF-8 cannot represent supplementary characters as standard UTF-8.
-    const auto cls = env->GetObjectClass(input);
-    if (!cls) return nullptr;
-    const auto encode = env->GetMethodID(cls, "getBytes", "(Ljava/lang/String;)[B");
-    env->DeleteLocalRef(cls);
-    if (!encode) return nullptr;
-    const auto charset = env->NewStringUTF("UTF-8");
-    if (!charset) return nullptr;
-    const auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(input, encode, charset));
-    env->DeleteLocalRef(charset);
-    if (env->ExceptionCheck() || !bytes) {
-        if (bytes) env->DeleteLocalRef(bytes);
-        return nullptr;
-    }
-    const auto length = env->GetArrayLength(bytes);
-    if (length <= 0 || length > 4 * 1024 * 1024) {
-        env->DeleteLocalRef(bytes);
-        return nullptr;
-    }
-    std::string text(static_cast<std::size_t>(length), 0);
-    env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(text.data()));
-    env->DeleteLocalRef(bytes);
-    if (env->ExceptionCheck()) {
-        awgcore::gateway::secure_clear(text);
-        return nullptr;
-    }
-    const char* name = env->GetStringUTFChars(hint, nullptr);
-    if (!name) {
-        awgcore::gateway::secure_clear(text);
-        return nullptr;
-    }
+    if (!input || !hint) return nullptr;
+    bool ok_in = false, ok_h = false;
+    std::string text = to_utf8_str(env, input, 4U * 1024U * 1024U, &ok_in);
+    const std::string name = to_utf8_str(env, hint, 1024U, &ok_h);
+    if (!ok_in || !ok_h || text.empty()) { awgcore::gateway::secure_clear(text); return nullptr; }
     auto profile = awgcore::awg::import_profile_auto(text, name, {.awg_go_cps_strict = true});
-    env->ReleaseStringUTFChars(hint, name);
     awgcore::gateway::secure_clear(text);
     if (!profile) return nullptr;
 
@@ -850,11 +814,11 @@ JNIEXPORT jbyteArray JNICALL AWG_JNI(nativeDecodeQrRgba)(JNIEnv* env, jobject, j
     if (!pixels || width <= 0 || height <= 0 ||
         width > kMaxQrImageDim || height > kMaxQrImageDim) return nullptr;
     const auto length = env->GetArrayLength(pixels);
-    const std::size_t expected = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U;
-    if (length < 0 || static_cast<std::size_t>(length) != expected) return nullptr;
+    const std::uint64_t expected = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4ULL;
+    if (length < 0 || static_cast<std::uint64_t>(length) != expected) return nullptr;
     std::vector<std::uint8_t> rgba(static_cast<std::size_t>(length));
     env->GetByteArrayRegion(pixels, 0, length, reinterpret_cast<jbyte*>(rgba.data()));
-    if (env->ExceptionCheck()) return nullptr;
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
     auto decoded = awgcore::awg::decode_qr_rgba(rgba, width, height);
     if (!decoded) return nullptr;
     const auto size = static_cast<jsize>(decoded.value.size());
@@ -870,15 +834,20 @@ JNIEXPORT jbyteArray JNICALL AWG_JNI(nativeDecodeQrLuma)(JNIEnv* env, jclass, jb
     if (!luma || width <= 0 || height <= 0 ||
         width > kMaxQrImageDim || height > kMaxQrImageDim || row_stride < width) return nullptr;
     const auto length = env->GetArrayLength(luma);
-    const std::size_t required = static_cast<std::size_t>(height - 1) * static_cast<std::size_t>(row_stride) +
-        static_cast<std::size_t>(width);
-    if (length < 0 || static_cast<std::size_t>(length) < required) return nullptr;
+    const std::uint64_t required = static_cast<std::uint64_t>(height - 1) * static_cast<std::uint64_t>(row_stride) +
+        static_cast<std::uint64_t>(width);
+    if (length < 0 || static_cast<std::uint64_t>(length) < required) return nullptr;
     std::vector<std::uint8_t> gray(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
     for (jint y = 0; y < height; ++y) {
-        const jint src_off = y * row_stride;
-        env->GetByteArrayRegion(luma, src_off, width,
+        const std::uint64_t src_off = static_cast<std::uint64_t>(y) * static_cast<std::uint64_t>(row_stride);
+        if (src_off > static_cast<std::uint64_t>(std::numeric_limits<jsize>::max())) {
+            std::fill(gray.begin(), gray.end(), std::uint8_t{0});
+            return nullptr;
+        }
+        env->GetByteArrayRegion(luma, static_cast<jsize>(src_off), width,
                                 reinterpret_cast<jbyte*>(gray.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width)));
         if (env->ExceptionCheck()) {
+            env->ExceptionClear();
             std::fill(gray.begin(), gray.end(), std::uint8_t{0});
             return nullptr;
         }
@@ -922,13 +891,13 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeProbeLatenciesJson)(
     bool ok = false;
     const std::string req = to_utf8_str(env, targetsJson, 64U * 1024U, &ok);
     if (!ok || req.empty()) return to_jstring_utf8(env, "{\"results\":{}}");
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : g_current_net_handle.load(std::memory_order_acquire);
+    const std::uint64_t nh = netHandle != 0 ? to_net_handle(netHandle) : g_current_net_handle.load(std::memory_order_acquire);
     JniProtectFd prot(nh, nh == 0ULL, awgcore::jni_rt::is_tunnel_active());
     awgcore::net::HostResolveFn res_fn;
 #ifdef AWG_HAS_RESOLVER
     res_fn = [](std::string_view host, std::uint64_t net_h) -> std::string {
-        const std::uint64_t resolve_handle = awgcore::jni_rt::is_tunnel_active() ? 0ULL : net_h;
-        const auto ips = android_resolve_for_net(host, true, resolve_handle);
+        auto ips = android_resolve_for_net(host, true, net_h);
+        if (ips.empty() && net_h != 0ULL) ips = android_resolve_for_net(host, true, 0ULL);
         return ips.empty() ? std::string{} : ips.front();
     };
 #endif
@@ -964,7 +933,7 @@ JNIEXPORT jint JNICALL AWG_JNI(nativeAwgCreateSession)(JNIEnv* env, jclass, jstr
     { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
     const std::string uapi = to_std_str(env, uapiStr);
     if (uapi.empty()) return -EINVAL;
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     std::lock_guard<std::mutex> lk(g_awg_mu);
     if (g_awg_iface) { g_awg_iface->down(); g_awg_iface.reset(); }
     g_awg_protect = std::make_unique<JniProtectFd>(nh, nh == 0);
@@ -1009,17 +978,18 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeAwgProbeSendPayload)(JNIEnv* env, jclass
         } else if (k == "payload") step.payload_expr = std::string(v);
         else if (k == "expected") step.expected_response_expr = std::string(v);
     }
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     const bool is_lo = (step.resolved_ip.rfind("127.", 0) == 0 || step.resolved_ip == "::1");
     JniProtectFd prot(nh, is_lo || nh == 0, true);
     OsRng rng;
     PosixClock clk;
     std::string err;
     const bool ok = awgcore::awg::execute_send_payload_step(step, prot, rng, clk, nh, err);
-    const std::string json = std::string("{\"ok\":") + (ok ? "true" : "false") +
-        ",\"protected_fds\":" + std::to_string(prot.protected_fds.load(std::memory_order_relaxed)) +
-        ",\"error\":\"" + err + "\"}";
-    return env->NewStringUTF(json.c_str());
+    std::string json = std::string("{\"ok\":") + (ok ? "true" : "false") +
+        ",\"protected_fds\":" + std::to_string(prot.protected_fds.load(std::memory_order_relaxed)) + ",\"error\":";
+    append_json_escaped(json, err);
+    json.push_back('}');
+    return to_jstring_utf8(env, json);
 }
 
 JNIEXPORT jstring JNICALL AWG_JNI(nativeAwgWatchdogStatusJson)(JNIEnv* env, jclass) {
@@ -1093,6 +1063,7 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeAwgWatchdogSelfTest)(JNIEnv* env, jclass
 JNIEXPORT jint JNICALL AWG_JNI(nativeResolverInit)(
     JNIEnv* env, jclass, jstring stateDir, jstring rootKeyPath, jstring tlsBundlePath, jboolean disableIpv6, jboolean compactCache) {
     { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
+    awgcore::jni_rt::stop_tunnel();
     shutdown_session();
     const std::string sdir = to_std_str(env, stateDir), tbundle = to_std_str(env, tlsBundlePath);
     if (sdir.empty()) return -EINVAL;
@@ -1147,8 +1118,10 @@ JNIEXPORT jint JNICALL AWG_JNI(nativeResolverInit)(
 JNIEXPORT jbyteArray JNICALL AWG_JNI(nativeResolverResolveWire)(JNIEnv* env, jclass, jbyteArray queryWire) {
     if (!queryWire) return vec_to_jbytes(env, {});
     const jsize n = env->GetArrayLength(queryWire);
-    std::vector<std::uint8_t> query(static_cast<std::size_t>(n > 0 ? n : 0));
-    if (n > 0) env->GetByteArrayRegion(queryWire, 0, n, reinterpret_cast<jbyte*>(query.data()));
+    if (n <= 0 || n > 65535) return vec_to_jbytes(env, make_dns_error_reply({}, 1));
+    std::vector<std::uint8_t> query(static_cast<std::size_t>(n));
+    env->GetByteArrayRegion(queryWire, 0, n, reinterpret_cast<jbyte*>(query.data()));
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return vec_to_jbytes(env, make_dns_error_reply({}, 2)); }
     std::shared_ptr<ResolverSession> s; { std::lock_guard<std::mutex> lk(g_state_mu); s = g_session; }
     if (!s || query.size() < 12U) return vec_to_jbytes(env, make_dns_error_reply(query, 2));
     auto w = std::make_shared<WireWait>();
@@ -1182,14 +1155,14 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeResolverQueryForTest)(
     const std::string eff_bundle = !obundle.empty() ? obundle : (ohost.empty() ? active_bundle : std::string{});
     const TlsPinningResult pin = resolve_with_pinning(sdir, eff_bundle);
     const auto qwire = build_wire_query(qn, static_cast<int>(qtype));
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
-    JniProtectFd prot(nh, is_lo || netHandle == 0);
+    const std::uint64_t nh = to_net_handle(netHandle);
+    JniProtectFd prot(nh, is_lo || nh == 0ULL);
     bool ok = false; int rcode = 2, ancount = 0;
     if (!sdir.empty() && pin.ok && !qwire.empty()) {
         if (rk_path.empty()) rk_path = sdir + "/root.key";
         EventLoop loop;
         if ((!enforce_dnssec || RootKeyManager::ensure_initialized(kDefaultRootKeyDs, rk_path)) && loop.ok()) {
-            if (auto ctx = setup_unbound_ctx(loop, CacheProfile::Secondary256k512k, disable_v6, prot, nh, pin, sdir, rk_path, enforce_dnssec, ohost)) {
+            if (auto ctx = setup_unbound_ctx(loop, CacheProfile::Secondary256k512k, disable_v6, prot, nh, pin, sdir, rk_path, enforce_dnssec, ohost, false)) {
                 AsyncDnsFront front(*ctx); std::mutex wmu; std::condition_variable wcv; bool done = false; std::vector<std::uint8_t> reply;
                 loop.post([&]() { front.resolve_wire_async(qwire, [&](std::vector<std::uint8_t> r) { { std::lock_guard<std::mutex> lk(wmu); reply = std::move(r); done = true; } wcv.notify_all(); loop.stop(); }); });
                 std::thread wd([&]() { std::unique_lock<std::mutex> lk(wmu); if (!wcv.wait_for(lk, std::chrono::seconds(8), [&] { return done; })) loop.stop(); });
@@ -1214,9 +1187,9 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeResolverStatusJson)(JNIEnv* env, jclass)
     return env->NewStringUTF(json.c_str());
 }
 
-JNIEXPORT void JNICALL AWG_JNI(nativeResolverShutdown)(JNIEnv* env, jclass cls) {
+JNIEXPORT void JNICALL AWG_JNI(nativeResolverShutdown)(JNIEnv*, jclass) {
     awgcore::jni_rt::stop_tunnel();
-    shutdown_session(); AWG_JNI(nativeSetProtectCallback)(env, cls, nullptr);
+    shutdown_session();
 }
 #else
 JNIEXPORT jint JNICALL AWG_JNI(nativeResolverInit)(JNIEnv*, jclass, jstring, jstring, jstring, jboolean, jboolean) { return -ENOSYS; }
@@ -1255,6 +1228,7 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeX25519PublicKey)(JNIEnv* env, jclass, jb
     std::string private_b64(static_cast<std::size_t>(length), '\0');
     env->GetByteArrayRegion(privateKey, 0, length, reinterpret_cast<jbyte*>(private_b64.data()));
     if (env->ExceptionCheck()) {
+        env->ExceptionClear();
         awgcore::gateway::secure_clear(private_b64);
         return nullptr;
     }
@@ -1352,7 +1326,7 @@ JNIEXPORT jlong JNICALL AWG_JNI(nativeGatewayCreate)(JNIEnv* env, jclass, jstrin
     if (!configJson) return 0;
     { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
     const std::string config = to_std_str(env, configJson);
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     auto protect = std::make_shared<JniProtectFd>(nh, nh == 0, true);
     const int64_t id = awgbridge_gateway_create(const_cast<char*>(config.c_str()), reinterpret_cast<void*>(&awg_gateway_jni_protect), protect.get());
     if (id == 0) return 0;
@@ -1408,7 +1382,7 @@ JNIEXPORT void JNICALL AWG_JNI(nativeGatewayClose)(JNIEnv*, jclass, jlong handle
 
 JNIEXPORT jstring JNICALL AWG_JNI(nativeGatewayTransportSelfTest)(JNIEnv* env, jclass, jlong netHandle) {
     { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     JniProtectFd protect(nh, nh == 0, true);
     constexpr char kConfig[] = "{\"gateway_endpoint\":\"http://127.0.0.1:9\",\"public_key_pem\":\"x\",\"is_dev_environment\":true}";
     bool abi_ok = false;
@@ -1454,7 +1428,7 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeSshExec)(JNIEnv* env, jclass, jstring sp
         awgcore::gateway::secure_clear(spec);
         return to_jstring_utf8(env, "{\"ok\":false,\"exit_code\":-1,\"stdout\":\"\",\"stderr\":\"\",\"error\":\"Invalid SSH spec\"}");
     }
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     JniProtectFd protect(nh, nh == 0ULL, awgcore::jni_rt::is_tunnel_active());
     char* raw = awgbridge_ssh_exec(const_cast<char*>(spec.c_str()), reinterpret_cast<void*>(&awg_gateway_jni_protect), &protect);
     awgcore::gateway::secure_clear(spec);
@@ -1475,7 +1449,7 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeSelfHostedOp)(JNIEnv* env, jclass, jstri
         awgcore::gateway::secure_clear(req);
         return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"Invalid Self-Hosted request\"}");
     }
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     GoSshTransport ssh(nh);
     std::string resp = awgcore::service::execute_selfhosted_json(ssh, req);
     awgcore::gateway::secure_clear(req);
@@ -1487,7 +1461,7 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeSelfHostedOp)(JNIEnv* env, jclass, jstri
 JNIEXPORT jint JNICALL AWG_JNI(nativeTunnelStart)(
     JNIEnv* env, jclass, jint tunFd, jstring uapiStr, jlong netHandle, jstring splitMode) {
     { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : g_current_net_handle.load(std::memory_order_acquire);
+    const std::uint64_t nh = netHandle != 0 ? to_net_handle(netHandle) : g_current_net_handle.load(std::memory_order_acquire);
     if (nh != 0ULL) g_current_net_handle.store(nh, std::memory_order_release);
     awgcore::jni_rt::TunnelConfig cfg{};
     cfg.tun_fd = static_cast<int>(tunFd);
@@ -1502,12 +1476,13 @@ JNIEXPORT jint JNICALL AWG_JNI(nativeTunnelStart)(
         sp_json = g_send_payload_json;
     }
     std::string state_dir;
+    bool disable_v6 = true;
 #ifdef AWG_HAS_RESOLVER
     std::shared_ptr<ResolverSession> s; { std::lock_guard<std::mutex> lk(g_state_mu); s = g_session; }
-    if (s) state_dir = s->state_dir;
+    if (s) { state_dir = s->state_dir; disable_v6 = s->disable_ipv6; }
 #endif
     auto prot = std::make_unique<JniProtectFd>(nh, nh == 0ULL, true);
-    cfg.uapi = resolve_uapi_endpoints(cfg.uapi, *prot, nh, state_dir);
+    cfg.uapi = resolve_uapi_endpoints(cfg.uapi, *prot, nh, state_dir, disable_v6);
     if (!sp_json.empty()) {
         if (auto specs = awgcore::awg::parse_send_payload_json(sp_json); specs && !specs.value.empty()) {
             OsRng rng; PosixClock clk;
@@ -1521,7 +1496,7 @@ JNIEXPORT jint JNICALL AWG_JNI(nativeTunnelStart)(
                 if (std::from_chars(pstr.data(), pstr.data() + pstr.size(), port_v).ec != std::errc{} || port_v == 0U || port_v > 65535U) continue;
                 awgcore::awg::SendPayloadStep step;
                 step.protocol = sp.protocol.empty() ? "udp" : sp.protocol;
-                step.resolved_ip = bootstrap_resolve_host_for_nh(host, *prot, nh, state_dir);
+                step.resolved_ip = bootstrap_resolve_host_for_nh(host, *prot, nh, state_dir, disable_v6);
                 step.port = static_cast<std::uint16_t>(port_v);
                 step.timeout_ms = (sp.timeout_ms > 0U && sp.timeout_ms <= 2000U) ? sp.timeout_ms : 2000U;
                 step.payload_expr = sp.payload;
@@ -1563,7 +1538,7 @@ JNIEXPORT jint JNICALL AWG_JNI(nativeTunnelStart)(
                 const std::string ub_cfg = build_tunnel_ub_cfg(pin, sp->disable_ipv6, tdns, &use_tls);
                 const DnssecState dnssec = use_tls ? DnssecState::Enforcing : DnssecState::Disabled;
                 if (ctx->ok() && ctx->configure_from_text(ub_cfg, sp->state_dir) &&
-                    apply_dnssec_to_context(*ctx, dnssec, sp->root_key_path) && apply_unbound_guards(*ctx, gcfg)) {
+                    apply_dnssec_to_context(*ctx, dnssec, sp->root_key_path, false) && apply_unbound_guards(*ctx, gcfg)) {
                     auto front = std::make_unique<AsyncDnsFront>(*ctx);
                     std::lock_guard<std::mutex> tlk(st->mu);
                     st->ctx = std::move(ctx); st->front = std::move(front); ok = true;
@@ -1613,7 +1588,7 @@ JNIEXPORT void JNICALL AWG_JNI(nativeTunnelStop)(JNIEnv*, jclass) {
 }
 
 JNIEXPORT void JNICALL AWG_JNI(nativeOnNetworkChanged)(JNIEnv*, jclass, jlong netHandle) {
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     const std::uint64_t prev = g_current_net_handle.exchange(nh, std::memory_order_acq_rel);
     if (prev != nh) g_path_changes.fetch_add(1, std::memory_order_relaxed);
     awgcore::jni_rt::on_tunnel_network_changed(nh);
@@ -1696,7 +1671,7 @@ JNIEXPORT jint JNICALL AWG_JNI(nativePolicyLoadRuCidrs)(JNIEnv* env, jclass, jby
     if (n <= 0 || n > 4 * 1024 * 1024 || (n % 8) != 0) return 0;
     std::vector<std::uint8_t> buf(static_cast<std::size_t>(n));
     env->GetByteArrayRegion(packed, 0, n, reinterpret_cast<jbyte*>(buf.data()));
-    if (env->ExceptionCheck()) return 0;
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return 0; }
     auto ivs = awgcore::policy::parse_packed_ru_intervals(buf);
     if (ivs.empty()) return 0;
     return static_cast<jint>(g_policy_decider->set_ru_intervals(std::move(ivs)));
@@ -1728,9 +1703,11 @@ JNIEXPORT jboolean JNICALL AWG_JNI(nativePolicyConfigure)(JNIEnv* env, jclass, j
     const bool has_sp = extract_json_str_field(js, "send_payload_json", sp_raw);
     const bool has_tip = extract_json_str_field(js, "tun_ipv4", tip);
     const bool has_ldns = extract_json_str_field(js, "local_dns", ldns);
+    const bool tunnel_off = (js.find("\"tunnel_active\":false") != std::string::npos ||
+                             js.find("\"tunnel_active\": false") != std::string::npos);
     std::string cfg_js = js;
-    if ((!has_tip && js.find("\"tun_ipv4\"") == std::string::npos) ||
-        (!has_tdns && js.find("\"tunnel_dns\"") == std::string::npos)) {
+    if (!tunnel_off && ((!has_tip && js.find("\"tun_ipv4\"") == std::string::npos) ||
+                        (!has_tdns && js.find("\"tunnel_dns\"") == std::string::npos))) {
         std::uint32_t saved_tip = 0;
         std::string saved_tdns;
         {
@@ -1768,6 +1745,11 @@ JNIEXPORT jboolean JNICALL AWG_JNI(nativePolicyConfigure)(JNIEnv* env, jclass, j
         g_policy_decider->set_horizon_trusted(true);
     {
         std::lock_guard<std::mutex> lk(g_tunnel_dns_mu);
+        if (tunnel_off) {
+            if (!has_tdns) g_tunnel_dns_upstream.clear();
+            if (!has_sp) g_send_payload_json.clear();
+            if (!has_tip) g_tun_ipv4_host = 0x0AFF0002u;
+        }
         if (has_tdns) g_tunnel_dns_upstream = std::move(tdns);
         if (has_sp) g_send_payload_json = std::move(sp_raw);
         if (has_tip) if (const auto v = parse_ipv4_host_u32(tip)) g_tun_ipv4_host = v;
@@ -1797,7 +1779,10 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeFeedValidate)(JNIEnv* env, jclass, jstri
     bool ok_c = false;
     std::string cand = to_utf8_str(env, candidate, 9U * 1024U * 1024U, &ok_c);
     if (!ok_c) return to_jstring_utf8(env, "{\"ok\":false,\"valid_rules\":0,\"allow_rules\":0,\"ratio_pct\":0,\"error\":\"invalid input\"}");
-    const std::size_t prev = prevRules > 0 ? static_cast<std::size_t>(prevRules) : 0U;
+    const std::size_t prev = prevRules <= 0 ? 0U
+        : (static_cast<std::uint64_t>(prevRules) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())
+               ? std::numeric_limits<std::size_t>::max()
+               : static_cast<std::size_t>(prevRules));
     const auto v = awgcore::feed::validate_adblock_feed(cand, prev);
     std::string json = std::string("{\"ok\":") + (v.ok ? "true" : "false") +
         ",\"valid_rules\":" + std::to_string(v.valid_rules) +
@@ -1811,7 +1796,7 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeFeedValidate)(JNIEnv* env, jclass, jstri
 JNIEXPORT jboolean JNICALL AWG_JNI(nativeHorizonProbe)(
     JNIEnv* env, jclass, jint fd, jlong netHandle, jboolean spkiMatched) {
     { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
-    const std::uint64_t nh = netHandle > 0 ? static_cast<std::uint64_t>(netHandle) : 0ULL;
+    const std::uint64_t nh = to_net_handle(netHandle);
     JniProtectFd prot(nh, nh == 0ULL);
     awgcore::horizon::HorizonMonitor mon(prot, g_posix_clock);
     const bool trusted = mon.probe(static_cast<int>(fd), nh, spkiMatched == JNI_TRUE);

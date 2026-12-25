@@ -60,6 +60,28 @@ class KeyStoreCipherTest {
     }
 
     @Test
+    fun fallsBackToTeeOnProviderOrInvalidAlgorithmParameterException() {
+        for (ex in listOf(java.security.ProviderException("hal_err"), java.security.InvalidAlgorithmParameterException("no_sb"))) {
+            val attempts = ArrayList<Boolean>()
+            val keys = HashMap<String, SecretKey>()
+            val cipher = KeyStoreCipher(object : KeyStoreCipher.KeyProvider {
+                override fun loadKey(alias: String): SecretKey? = keys[alias]
+                override fun generateKey(alias: String, strongBox: Boolean): SecretKey {
+                    attempts.add(strongBox)
+                    if (strongBox) throw ex
+                    val kg = KeyGenerator.getInstance("AES").apply { init(256) }
+                    return kg.generateKey().also { keys[alias] = it }
+                }
+            })
+            val pt = "fallback-secret".toByteArray(StandardCharsets.UTF_8)
+            val env = cipher.encrypt("k_fb", pt)
+            assertEquals(listOf(true, false), attempts)
+            assertFalse(cipher.lastKeyWasStrongBoxBacked)
+            assertArrayEquals(pt, cipher.decrypt("k_fb", env))
+        }
+    }
+
+    @Test
     fun rejectsTamperedEnvelopeOrBadBounds() {
         val provider = FakeKeyProvider(failStrongBox = false)
         val cipher = KeyStoreCipher(provider)

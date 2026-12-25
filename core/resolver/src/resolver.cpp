@@ -21,11 +21,16 @@ std::int64_t DnsFront::last_query_ms() const noexcept { return last_ms_; }
 std::optional<DnsQueryView> parse_dns_query(std::span<const std::uint8_t> query) noexcept {
     if (query.size() < 12 || (query[2] & 0x80U) != 0 || rd_u16(query, 4) != 1U) return std::nullopt;
     DnsQueryView qv{rd_u16(query, 0), (query[2] & 0x01U) != 0, {}, 0, 0, 0};
-    std::size_t off = 12;
+    std::size_t off = 12, wire_len = 1;
     while (off < query.size()) {
         const std::uint8_t len = query[off];
         if (len == 0) { ++off; break; }
-        if ((len & 0xC0U) != 0 || off + 1U + len >= query.size() || qv.qname.size() + 1U + len > 255U) return std::nullopt;
+        if ((len & 0xC0U) != 0 || len > 63U || off + 1U + len >= query.size() || wire_len + 1U + len > 255U) return std::nullopt;
+        for (std::size_t i = 1; i <= len; ++i) {
+            const std::uint8_t ch = query[off + i];
+            if (ch <= 0x1FU || ch == 0x7FU || ch == '.') return std::nullopt;
+        }
+        wire_len += 1U + len;
         if (!qv.qname.empty()) qv.qname.push_back('.');
         qv.qname.append(reinterpret_cast<const char*>(query.data() + off + 1U), len);
         off += 1U + len;

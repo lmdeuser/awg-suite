@@ -117,7 +117,7 @@ class PowerContourView(context: Context) : View(context) {
     private val arcRect = RectF()
 
     init {
-        isClickable = true; isFocusable = true
+        isClickable = true; isFocusable = true; isForceDarkAllowed = false
         contentDescription = context.getString(R.string.power_button_cd)
         updateStateDescription()
     }

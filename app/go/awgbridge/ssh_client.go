@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -97,19 +97,16 @@ func sshExec(spec sshExecSpec, protect ProtectFunc) (sshExecResult, error) {
 	if dialTimeout > 15*time.Second {
 		dialTimeout = 15 * time.Second
 	}
+	dialTracker := newGatewayDialTracker()
+	dialCtx, cancelDial := context.WithCancel(context.Background())
+	defer func() {
+		cancelDial()
+		dialTracker.close()
+	}()
 	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
-	dialer.Control = func(_, _ string, raw syscall.RawConn) error {
-		protected := false
-		if err := raw.Control(func(fd uintptr) { protected = protect(int(fd)) }); err != nil {
-			return err
-		}
-		if !protected {
-			return errProtectDenied
-		}
-		return nil
-	}
+	dialer.ControlContext = dialTracker.protectedControlContext(protect)
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := dialer.Dial("tcp", addr)
+	conn, err := dialer.DialContext(dialCtx, "tcp", addr)
 	if err != nil {
 		return sshFail(err)
 	}

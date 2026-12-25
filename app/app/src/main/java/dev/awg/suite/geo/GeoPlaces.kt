@@ -36,13 +36,29 @@ object GeoPlaces {
             ?: places.firstOrNull { it.country.equals(norm, ignoreCase = true) }
     }
 
+    private fun containsWord(haystack: String, needle: String): Boolean {
+        if (needle.isEmpty()) return false
+        var idx = haystack.indexOf(needle)
+        while (idx >= 0) {
+            val leftOk = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
+            val end = idx + needle.length
+            val rightOk = end == haystack.length || !haystack[end].isLetterOrDigit()
+            if (leftOk && rightOk) return true
+            idx = haystack.indexOf(needle, idx + 1)
+        }
+        return false
+    }
+
     fun findForProfile(places: List<GeoPlace>, idOrCode: String, hints: List<String> = emptyList()): GeoPlace? {
         val raw = idOrCode.trim()
-        if (raw.isNotEmpty()) {
+        val isSyntheticId = raw.startsWith("imp-", ignoreCase = true) ||
+            raw.startsWith("sh-", ignoreCase = true) ||
+            raw.startsWith("peer-", ignoreCase = true)
+        if (raw.isNotEmpty() && !isSyntheticId) {
             findByCountry(places, raw)?.let { return it }
             findById(places, raw)?.let { return it }
         }
-        val values = (listOf(raw) + hints).map { it.trim() }.filter { it.isNotEmpty() }
+        val values = (if (isSyntheticId) hints else listOf(raw) + hints).map { it.trim() }.filter { it.isNotEmpty() }
         for (value in values) {
             val lower = value.lowercase(Locale.ROOT)
             val city = lower.substringBefore(',')
@@ -51,7 +67,7 @@ object GeoPlaces {
                 if (lower == place.id.lowercase(Locale.ROOT) ||
                     lower == place.label.lowercase(Locale.ROOT) ||
                     lower == place.country.lowercase(Locale.ROOT) ||
-                    (city.isNotEmpty() && (city == placeCity || lower.contains(placeCity)))) {
+                    (city.isNotEmpty() && (city == placeCity || containsWord(lower, placeCity)))) {
                     return place
                 }
             }

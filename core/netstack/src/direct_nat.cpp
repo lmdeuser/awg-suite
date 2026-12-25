@@ -21,6 +21,7 @@ void close_tcp_flow(TunBridge::Impl* impl, DirectTcpFlow* f) noexcept {
     if (f->pcb) {
         tcp_arg(f->pcb, nullptr); tcp_recv(f->pcb, nullptr); tcp_sent(f->pcb, nullptr); tcp_err(f->pcb, nullptr);
         tcp_abort(f->pcb);
+        f->pcb_aborted = true;
         f->pcb = nullptr;
     }
     if (f->fd >= 0) { ::close(f->fd); f->fd = -1; }
@@ -43,12 +44,22 @@ void pump_tcp_sock_to_lwip(TunBridge::Impl* impl, DirectTcpFlow* f) noexcept {
     if (f->to_lwip.empty() && f->sock_eof) {
         if (f->pcb_fin_rcvd && f->to_sock.empty()) {
             tcp_arg(f->pcb, nullptr); tcp_recv(f->pcb, nullptr); tcp_sent(f->pcb, nullptr); tcp_err(f->pcb, nullptr);
-            if (tcp_close(f->pcb) != ERR_OK) tcp_abort(f->pcb);
+            if (tcp_close(f->pcb) != ERR_OK) { tcp_abort(f->pcb); f->pcb_aborted = true; }
             f->pcb = nullptr;
             close_tcp_flow(impl, f);
-        } else {
+        } else if (!f->pcb_fin_sent) {
+            f->pcb_fin_sent = true;
             (void)tcp_shutdown(f->pcb, 0, 1);
         }
+    }
+}
+
+void release_pending_recved(DirectTcpFlow* f) noexcept {
+    if (!f || f->closing || !f->pcb || f->pending_recved == 0U || f->to_sock.size() >= kMaxDirectBuf) return;
+    while (f->pending_recved > 0U) {
+        const u16_t step = static_cast<u16_t>(std::min<std::size_t>(f->pending_recved, 65535U));
+        tcp_recved(f->pcb, step);
+        f->pending_recved -= step;
     }
 }
 
@@ -62,29 +73,54 @@ void pump_tcp_lwip_to_sock(TunBridge::Impl* impl, DirectTcpFlow* f) noexcept {
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
         else { close_tcp_flow(impl, f); return; }
     }
-    if (f->to_sock.empty() && f->pcb_fin_rcvd) ::shutdown(f->fd, SHUT_WR);
+    release_pending_recved(f);
+    if (f->to_sock.empty() && f->pcb_fin_rcvd) {
+        ::shutdown(f->fd, SHUT_WR);
+        if (f->sock_eof && f->to_lwip.empty()) {
+            if (f->pcb) {
+                tcp_arg(f->pcb, nullptr); tcp_recv(f->pcb, nullptr); tcp_sent(f->pcb, nullptr); tcp_err(f->pcb, nullptr);
+                if (tcp_close(f->pcb) != ERR_OK) { tcp_abort(f->pcb); f->pcb_aborted = true; }
+                f->pcb = nullptr;
+            }
+            close_tcp_flow(impl, f);
+        }
+    }
 }
 
 err_t direct_tcp_recv(void* arg, tcp_pcb* tpcb, pbuf* p, err_t err) noexcept {
     auto* f = static_cast<DirectTcpFlow*>(arg);
     if (!f || err != ERR_OK) { if (p) pbuf_free(p); return ERR_OK; }
-    if (!p) { f->pcb_fin_rcvd = true; if (f->to_sock.empty() && f->fd >= 0) ::shutdown(f->fd, SHUT_WR); return ERR_OK; }
+    if (!p) {
+        f->pcb_fin_rcvd = true;
+        if (f->to_sock.empty() && f->fd >= 0) {
+            ::shutdown(f->fd, SHUT_WR);
+            if (f->sock_eof && f->to_lwip.empty()) {
+                tcp_arg(tpcb, nullptr); tcp_recv(tpcb, nullptr); tcp_sent(tpcb, nullptr); tcp_err(tpcb, nullptr);
+                if (tcp_close(tpcb) != ERR_OK) { tcp_abort(tpcb); f->pcb_aborted = true; }
+                f->pcb = nullptr;
+                close_tcp_flow(nullptr, f);
+            }
+        }
+        return f->pcb_aborted ? ERR_ABRT : ERR_OK;
+    }
     const u16_t len = p->tot_len;
+    if (f->to_sock.size() + len > 2U * kMaxDirectBuf) return ERR_MEM;
     const std::size_t prev = f->to_sock.size();
     f->to_sock.resize(prev + len);
     pbuf_copy_partial(p, f->to_sock.data() + prev, len, 0U);
     pbuf_free(p);
-    tcp_recved(tpcb, len);
+    f->pending_recved += len;
     f->last_active_ms = monotonic_ms_now();
     pump_tcp_lwip_to_sock(nullptr, f);
-    return f->closing ? ERR_ABRT : ERR_OK;
+    release_pending_recved(f);
+    return f->pcb_aborted ? ERR_ABRT : ERR_OK;
 }
 
 err_t direct_tcp_sent(void* arg, tcp_pcb*, u16_t) noexcept {
     auto* f = static_cast<DirectTcpFlow*>(arg);
     if (!f) return ERR_OK;
     pump_tcp_sock_to_lwip(nullptr, f);
-    return f->closing ? ERR_ABRT : ERR_OK;
+    return f->pcb_aborted ? ERR_ABRT : ERR_OK;
 }
 
 void direct_tcp_err(void* arg, err_t) noexcept {
@@ -111,6 +147,7 @@ err_t direct_tcp_accept(void* arg, tcp_pcb* newpcb, err_t err) noexcept {
 
 void evict_oldest_tcp(TunBridge::Impl* impl, std::uint32_t client_ip) noexcept {
     auto& vec = impl->direct_tcp;
+    vec.erase(std::remove_if(vec.begin(), vec.end(), [](const auto& p) { return !p || p->closing; }), vec.end());
     auto evict_one = [&](bool match_client) {
         std::size_t best = vec.size();
         for (std::size_t i = 0; i < vec.size(); ++i) {
@@ -184,7 +221,12 @@ void TunBridge::Impl::handle_direct_tcp(std::span<const std::uint8_t> pkt, const
 }
 
 void TunBridge::Impl::collect_direct_poll_fds(std::vector<PollFdEntry>& out) const noexcept {
-    for (const auto& f : direct_tcp) if (f && !f->closing && f->fd >= 0) out.push_back({f->fd, f->to_lwip.size() < kMaxDirectBuf, !f->sock_connected || !f->to_sock.empty()});
+    for (const auto& f : direct_tcp) {
+        if (!f || f->closing || f->fd < 0) continue;
+        const bool want_r = !f->sock_eof && f->to_lwip.size() < kMaxDirectBuf;
+        const bool want_w = !f->sock_connected || !f->to_sock.empty();
+        if (want_r || want_w) out.push_back({f->fd, want_r, want_w});
+    }
     for (const auto& u : direct_udp) if (u && u->fd >= 0) out.push_back({u->fd, true, false});
     for (const auto& ic : direct_icmp) if (ic && ic->fd >= 0) out.push_back({ic->fd, true, false});
 }
@@ -200,7 +242,7 @@ void TunBridge::Impl::on_direct_fd_event(int fd, bool readable, bool writable, b
             f->sock_connected = true;
         }
         if (writable) pump_tcp_lwip_to_sock(this, f);
-        if (i < direct_tcp.size() && direct_tcp[i].get() == f && readable && !f->closing) {
+        if (i < direct_tcp.size() && direct_tcp[i].get() == f && readable && !f->closing && !f->sock_eof) {
             std::uint8_t buf[4096];
             while (f->to_lwip.size() < kMaxDirectBuf) {
                 const ssize_t n = ::recv(fd, buf, std::min<std::size_t>(sizeof(buf), kMaxDirectBuf - f->to_lwip.size()), 0);

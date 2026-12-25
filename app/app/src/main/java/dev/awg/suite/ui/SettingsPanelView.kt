@@ -137,16 +137,8 @@ class SettingsPanelView(context: Context) : ScrollView(context) {
         addView(Space(context), LinearLayout.LayoutParams(dp(10f), 1)); addView(sw)
     }
 
-    private fun switchTint(checkedColor: Int, uncheckedColor: Int) = ColorStateList(
-        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-        intArrayOf(checkedColor, uncheckedColor),
-    )
-
-    private fun makeSwitch(onChanged: (Boolean) -> Unit) = Switch(context).apply {
-        thumbTintList = switchTint(AmoledTheme.MINT, AmoledTheme.TEXT_SECONDARY)
-        trackTintList = switchTint(AmoledTheme.MINT_DARK_FILL, AmoledTheme.CARD_BORDER)
-        minimumWidth = dp(AmoledTheme.MIN_TOUCH_DP); minimumHeight = dp(AmoledTheme.MIN_TOUCH_DP)
-        setOnCheckedChangeListener { _, checked -> if (!updatingUi) onChanged(checked) }
+    private fun makeSwitch(onChanged: (Boolean) -> Unit) = AmoledTheme.makeSwitch(context) { checked ->
+        if (!updatingUi) onChanged(checked)
     }
 
     fun openPremiumSheet(prefillKey: String = "") {
@@ -194,7 +186,7 @@ class SettingsPanelView(context: Context) : ScrollView(context) {
             }, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(10f) })
         }
         dlg = AlertDialog.Builder(context).setView(wrap).create().apply {
-            show(); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(context, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
+            show(); AmoledTheme.disableForceDark(this); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(context, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
         }
     }
 

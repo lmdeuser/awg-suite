@@ -165,7 +165,17 @@ std::vector<std::string> resolve_via_server(std::string_view host, std::string_v
     if (::connect(fg.fd, reinterpret_cast<const sockaddr*>(&ss), slen) != 0) { int e = 0; socklen_t sl = sizeof(e); if (errno != EINPROGRESS || !wait_poll(fg.fd, POLLOUT, dl) || ::getsockopt(fg.fd, SOL_SOCKET, SO_ERROR, &e, &sl) != 0 || e != 0) return {}; }
     SslCtxGuard ctx{SSL_CTX_new(TLS_client_method())}; if (!ctx.p || SSL_CTX_set_min_proto_version(ctx.p, TLS1_2_VERSION) != 1) return {};
     SSL_CTX_set_verify(ctx.p, SSL_VERIFY_PEER, nullptr);
-    if (!opts.ca_bundle_path.empty()) { if (SSL_CTX_load_verify_locations(ctx.p, opts.ca_bundle_path.c_str(), nullptr) != 1) return {}; } else if (SSL_CTX_set_default_verify_paths(ctx.p) != 1) return {};
+    if (!opts.ca_bundle_path.empty()) {
+        if (SSL_CTX_load_verify_locations(ctx.p, opts.ca_bundle_path.c_str(), nullptr) != 1) return {};
+    } else {
+#ifdef __ANDROID__
+        if (SSL_CTX_load_verify_locations(ctx.p, nullptr, "/apex/com.android.conscrypt/cacerts") != 1 &&
+            SSL_CTX_load_verify_locations(ctx.p, nullptr, "/system/etc/security/cacerts") != 1 &&
+            SSL_CTX_set_default_verify_paths(ctx.p) != 1) return {};
+#else
+        if (SSL_CTX_set_default_verify_paths(ctx.p) != 1) return {};
+#endif
+    }
     SslGuard ssl{SSL_new(ctx.p)}; if (!ssl.p || SSL_set_fd(ssl.p, fg.fd) != 1) return {};
     if (parse_ip(tgt->sni)) { if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl.p), tgt->sni.c_str()) != 1) return {}; } else if (SSL_set_tlsext_host_name(ssl.p, tgt->sni.c_str()) != 1 || SSL_set1_host(ssl.p, tgt->sni.c_str()) != 1) return {};
     for (int r = 0; (r = SSL_connect(ssl.p)) != 1;) if (!tls_step(ssl.p, fg.fd, r, dl)) return {};

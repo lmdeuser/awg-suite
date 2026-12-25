@@ -36,7 +36,7 @@ object RoutesDialogs {
             addView(Space(c), LinearLayout.LayoutParams(1, dp(c, 10f)))
             addView(body, LinearLayout.LayoutParams(mp, wc))
         }
-        return AlertDialog.Builder(c).setView(wrap).create().apply { show(); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(c, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER)) }
+        return AlertDialog.Builder(c).setView(wrap).create().apply { show(); AmoledTheme.disableForceDark(this); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(c, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER)) }
     }
     private fun btn(c: Context, labelRes: Int, accent: Boolean = false, onClick: () -> Unit) = Button(c).apply {
         text = c.getString(labelRes); isAllCaps = false; textSize = 13f; setTextColor(if (accent) Color.BLACK else AmoledTheme.TEXT_PRIMARY)
@@ -115,18 +115,9 @@ object RoutesDialogs {
         dlg = amoledDialog(ctx, R.string.routes_apps_title, body)
     }
 
-    private fun switchTint(checkedColor: Int, uncheckedColor: Int) = ColorStateList(
-        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-        intArrayOf(checkedColor, uncheckedColor),
-    )
-
     fun showDomainsDialog(ctx: Context, state: RoutesState, onApply: (RuleDirection, List<String>, Boolean) -> Unit) {
         var dir = state.domainRuleMode
-        val ruSw = Switch(ctx).apply {
-            isChecked = state.ruBypass
-            thumbTintList = switchTint(AmoledTheme.MINT, AmoledTheme.TEXT_SECONDARY)
-            trackTintList = switchTint(AmoledTheme.MINT_DARK_FILL, AmoledTheme.CARD_BORDER)
-        }
+        val ruSw = AmoledTheme.makeSwitch(ctx).apply { isChecked = state.ruBypass }
         val ruRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(LinearLayout(ctx).apply {

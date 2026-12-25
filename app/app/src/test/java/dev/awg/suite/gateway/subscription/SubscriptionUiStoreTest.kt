@@ -139,14 +139,45 @@ class SubscriptionUiStoreTest {
     }
 
     @Test
-    fun fakeGpsEnabledDefaultsTrueAndPersists() {
+    fun fakeGpsEnabledDefaultsFalseAndPersists() {
         val kv = InMemoryKv()
         val store = SubscriptionUiStore(kv)
-        assertTrue(store.isFakeGpsEnabled())
-        store.setFakeGpsEnabled(false)
-        assertFalse(SubscriptionUiStore(kv).isFakeGpsEnabled())
+        assertFalse(store.isFakeGpsEnabled())
         store.setFakeGpsEnabled(true)
         assertTrue(SubscriptionUiStore(kv).isFakeGpsEnabled())
+        store.setFakeGpsEnabled(false)
+        assertFalse(SubscriptionUiStore(kv).isFakeGpsEnabled())
+    }
+
+    @Test
+    fun switchUnbindsGeoOnCaptchaNotNeededAndException() {
+        val store = SubscriptionUiStore(InMemoryKv())
+        val port = FakeProviderPort()
+        val binder = FakeGpsBinder(MockLocationOverlay(port))
+        val capClient = client { "{\"http_status\":402,\"captcha_id\":\"c1\",\"captcha_image\":\"<svg/>\"}" }
+        val r1 = SubscriptionSwitchController(capClient, store, binder).switchCountry(
+            "DE", geoEnabled = true, geoConfig = FakeGpsConfig(mode = ConsistencyMode.WARN), geoPlaces = listOf(dePlace),
+        )
+        assertTrue(r1 is SwitchResult.CaptchaRequired)
+        assertNull(binder.activeStatus())
+        assertTrue(port.active.isEmpty())
+
+        val noCfgClient = client { "{\"config_not_needed\":true}" }
+        val r2 = SubscriptionSwitchController(noCfgClient, store, binder).switchCountry(
+            "DE", geoEnabled = true, geoConfig = FakeGpsConfig(mode = ConsistencyMode.WARN), geoPlaces = listOf(dePlace),
+        )
+        assertTrue(r2 is SwitchResult.Failed)
+        assertNull(binder.activeStatus())
+
+        val throwClient = client { throw IllegalStateException("net_drop") }
+        val r3 = runCatching {
+            SubscriptionSwitchController(throwClient, store, binder).switchCountry(
+                "DE", geoEnabled = true, geoConfig = FakeGpsConfig(mode = ConsistencyMode.WARN), geoPlaces = listOf(dePlace),
+            )
+        }.getOrNull()
+        assertTrue(r3 == null || r3 is SwitchResult.Failed)
+        assertNull(binder.activeStatus())
+        assertTrue(port.active.isEmpty())
     }
 
     @Test

@@ -193,6 +193,8 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `RectF` (`android.graphics.RectF`) | 1 | |
 | `Shader` (`android.graphics.Shader`) | 1 | |
 | `Drawable` (`android.graphics.drawable.Drawable`) | 1 | |
+| `ColorFilter` (`android.graphics.ColorFilter`) | 1 | Custom drawable alpha/color-filter contract |
+| `PixelFormat` (`android.graphics.PixelFormat`) | 1 | Custom drawable translucency contract |
 | `GradientDrawable` (`android.graphics.drawable.GradientDrawable`) | 1 | |
 | `SharedPreferences` (`Context.getSharedPreferences(String, int)`) | 1 | |
 | `Settings.Global.getFloat(ContentResolver, String, float)` (`android.provider.Settings`) | 17 | |

@@ -248,7 +248,7 @@ TEST(SelfHosted, JsonDispatcherAllOpsAndErrors) {
             return {true, 0, "__ST__:docker:/opt/amnezia/awg:awg0.conf:1\n__CONF__\n" + srv_conf +
                     "__CLIENTS__\n" + clients_json + "__PUB__\n" + srv_kp.public_b64 + "\n", {}, {}, false, {}};
         }
-        if (cmd.find("awg0.conf") != std::string_view::npos && !stdin_data.empty()) srv_conf = std::string(stdin_data);
+        if (cmd.find("docker build") == std::string_view::npos && cmd.find("awg0.conf") != std::string_view::npos && !stdin_data.empty()) srv_conf = std::string(stdin_data);
         else if (cmd.find("clientsTable") != std::string_view::npos && !stdin_data.empty()) clients_json = std::string(stdin_data);
         return {true, 0, {}, {}, {}, false, {}};
     };
@@ -430,6 +430,30 @@ TEST(SelfHosted, AutoPeerForwardsDeployDnsAndIgnoresDockerDnsOnHostMode) {
     ASSERT_TRUE(r.ok) << r.error;
     EXPECT_NE(r.conf_text.find("DNS = 9.9.9.9, 149.112.112.112"), std::string::npos) << r.conf_text;
     EXPECT_EQ(r.conf_text.find("172.29.172.254"), std::string::npos) << r.conf_text;
+}
+
+TEST(SelfHosted, SshCommandsNeverExposeSecretsOnCmdlineAndPeerStripsTableFwMark) {
+    FakeSshTransport ssh;
+    const auto srv_kp = awgcore::gateway::generate_x25519_keypair();
+    std::string srv_conf = make_server_conf(srv_kp.private_b64) + "Table = off\nFwMark = 0xca6c\n";
+    ssh.handler = [&](const SshSpec&, std::string_view cmd, std::string_view) -> SshResult {
+        if (cmd.find("__ST__:") != std::string_view::npos) {
+            return {true, 0, "__ST__:docker:/opt/amnezia/awg:awg0.conf:1\n__CONF__\n" + srv_conf +
+                    "__CLIENTS__\n[]\n__PUB__\n" + srv_kp.public_b64 + "\n__PSK__\n", {}, {}, false, {}};
+        }
+        return {true, 0, {}, {}, {}, false, {}};
+    };
+    SshSpec user{"198.51.100.10", 22, "ubuntu", "sudo-pw", {}, {}, "SHA256:pin", 15000};
+    ASSERT_TRUE(ServerDeployer(ssh).deploy_fresh(user, DeployConfig{}).ok);
+    for (const auto& c : ssh.calls) {
+        EXPECT_EQ(c.cmd.find("base64 -d"), std::string::npos) << "stdin secret leaked to cmdline: " << c.cmd;
+        EXPECT_EQ(c.cmd.find("sudo-pw"), std::string::npos) << "password leaked to cmdline: " << c.cmd;
+    }
+    const auto peer = PeerRegistry(ssh).create_one_time_peer(user, "Laptop", "198.51.100.10");
+    ASSERT_TRUE(peer.ok) << peer.error;
+    EXPECT_EQ(peer.conf_text.find("Table"), std::string::npos) << peer.conf_text;
+    EXPECT_EQ(peer.conf_text.find("FwMark"), std::string::npos) << peer.conf_text;
+    EXPECT_NE(build_cve_2026_98432_rule_sh().find("sed"), std::string::npos);
 }
 
 }  // namespace

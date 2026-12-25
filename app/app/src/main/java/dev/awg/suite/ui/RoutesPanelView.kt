@@ -1,7 +1,6 @@
 package dev.awg.suite.ui
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
@@ -37,31 +36,16 @@ class RoutesPanelView(context: Context) : ScrollView(context) {
     private val domainsCountTv = txt(13f, AmoledTheme.TEXT_SECONDARY)
     private val ipsCountTv = txt(13f, AmoledTheme.TEXT_SECONDARY)
     private val horizonStatusTv = TextView(context).apply { textSize = 12.5f; setTextColor(AmoledTheme.TEXT_SECONDARY) }
-    private fun switchTint(checkedColor: Int, uncheckedColor: Int) = ColorStateList(
-        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-        intArrayOf(checkedColor, uncheckedColor),
-    )
-
-    private val homeSwitch = Switch(context).apply {
-        thumbTintList = switchTint(AmoledTheme.MINT, AmoledTheme.TEXT_SECONDARY)
-        trackTintList = switchTint(AmoledTheme.MINT_DARK_FILL, AmoledTheme.CARD_BORDER)
-        minimumWidth = dp(AmoledTheme.MIN_TOUCH_DP); minimumHeight = dp(AmoledTheme.MIN_TOUCH_DP)
-        setOnCheckedChangeListener { _, checked ->
-            if (updatingUi) return@setOnCheckedChangeListener
-            updateState(state.copy(homeBypass = checked), notifySaved = false)
-        }
+    private val homeSwitch = AmoledTheme.makeSwitch(context) { checked ->
+        if (updatingUi) return@makeSwitch
+        updateState(state.copy(homeBypass = checked), notifySaved = false)
     }
 
-    private val autoSwitch = Switch(context).apply {
-        thumbTintList = switchTint(AmoledTheme.MINT, AmoledTheme.TEXT_SECONDARY)
-        trackTintList = switchTint(AmoledTheme.MINT_DARK_FILL, AmoledTheme.CARD_BORDER)
-        minimumWidth = dp(AmoledTheme.MIN_TOUCH_DP); minimumHeight = dp(AmoledTheme.MIN_TOUCH_DP)
-        setOnCheckedChangeListener { _, checked ->
-            if (updatingUi) return@setOnCheckedChangeListener
-            val nextMode = if (checked && state.appMode == AppRouteMode.ALL_VPN) AppRouteMode.BYPASS_SELECTED else state.appMode
-            val merged = if (checked) SmartAppClassifier.mergeAutoApps(nextMode, state.manualSelectedApps, state.manualExcludedApps, RoutesStore.resolveInstalledApps(context).map { it.packageName }, true) else state.manualSelectedApps
-            updateState(state.copy(autoClassifyApps = checked, appMode = nextMode, selectedApps = merged), notifySaved = true)
-        }
+    private val autoSwitch = AmoledTheme.makeSwitch(context) { checked ->
+        if (updatingUi) return@makeSwitch
+        val nextMode = if (checked && state.appMode == AppRouteMode.ALL_VPN) AppRouteMode.BYPASS_SELECTED else state.appMode
+        val merged = if (checked) SmartAppClassifier.mergeAutoApps(nextMode, state.manualSelectedApps, state.manualExcludedApps, RoutesStore.resolveInstalledApps(context).map { it.packageName }, true) else state.manualSelectedApps
+        updateState(state.copy(autoClassifyApps = checked, appMode = nextMode, selectedApps = merged), notifySaved = true)
     }
 
     init {

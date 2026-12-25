@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 #include "filter/filter.hpp"
+#include "resolver/resolver.hpp"
 #include "service/runtime_bridge.hpp"
 
 namespace {
@@ -72,8 +73,10 @@ public:
 };
 class MockUpstream final : public IAsyncResolver {
 public:
-    int calls{0}; std::vector<std::uint8_t> next_reply;
-    bool resolve_wire_async(std::span<const std::uint8_t>, WireCb cb) noexcept override { ++calls; if (cb) cb(next_reply); return true; }
+    int calls{0}; std::vector<std::uint8_t> next_reply, last_query;
+    bool resolve_wire_async(std::span<const std::uint8_t> q, WireCb cb) noexcept override {
+        ++calls; last_query.assign(q.begin(), q.end()); if (cb) cb(next_reply); return true;
+    }
 };
 
 TEST(FilteredAsyncResolverTest, BlocksAdDomainsDirectlyWithZeroIpAndTtl60WithoutHittingUpstream) {
@@ -339,5 +342,61 @@ TEST(MutablePolicyDeciderTest, BlocksClientDohDoqAndRoutesRuSplitDns) {
     policy.learn_answer("static.example-ru.net", make_a_reply(0x10U, "static.example-ru.net", {185, 22, 134, 22}));
     EXPECT_NE(policy.auto_ru_domains_json().find("static.example-ru.net"), std::string::npos);
     EXPECT_TRUE(policy.should_resolve_direct("static.example-ru.net"));
+}
+
+TEST(MutablePolicyAndFilterRegressionTest, TunnelDotExemptUnicodeJsonDomainFlipCnameRewriteAndQnameValidation) {
+    MutablePolicyDecider policy;
+    ASSERT_TRUE(policy.configure_from_json("{\"tunnel_active\":true,\"default_vpn\":true}"));
+    policy.set_block_client_doh(true);
+    EXPECT_EQ(policy.decide({0x01010101U, 853, Proto::Tcp, -1}).dir, Direction::Vpn);
+    EXPECT_EQ(policy.decide({0x01010101U, 853, Proto::Tcp, -1}).rule, "tunnel_internal_dns");
+    EXPECT_EQ(policy.decide({0x01010101U, 443, Proto::Tcp, -1}).rule, "client_doh_block");
+    EXPECT_EQ(policy.decide({0x08080808U, 853, Proto::Tcp, -1}).rule, "client_doh_block");
+    EXPECT_NE(policy.explain_json("1.1.1.1", 853, Proto::Tcp, -1).find("\"rule\":\"tunnel_internal_dns\""), std::string::npos);
+
+    ASSERT_TRUE(policy.configure_from_json(
+        "{\"tunnel_active\":true,\"ru_tld_bypass\":true,\"default_vpn\":true,"
+        "\"domains\":[{\"suffix\":\"fl\\u0069p.example\",\"dir\":\"direct\"}]}"));
+    policy.learn_answer("flip.example", make_a_reply(1U, "flip.example", {93, 184, 216, 34}));
+    policy.learn_answer("gov.ru", make_a_reply(2U, "gov.ru", {77, 88, 55, 60}));
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, -1}).dir, Direction::Direct);
+    EXPECT_EQ(policy.decide({0x4D58373CU, 443, Proto::Tcp, -1}).dir, Direction::Direct);
+
+    ASSERT_TRUE(policy.configure_from_json(
+        "{\"tunnel_active\":true,\"ru_tld_bypass\":false,\"default_vpn\":true,"
+        "\"domains\":[{\"suffix\":\"flip.example\",\"dir\":\"vpn\"}]}"));
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, -1}).dir, Direction::Vpn);
+    EXPECT_EQ(policy.decide({0x4D58373CU, 443, Proto::Tcp, -1}).dir, Direction::Vpn);
+
+    DnsFilterEngine filter;
+    ASSERT_TRUE(filter.load_rules("||bad.example.com^$dnsrewrite=NOERROR;CNAME;safe.example.net\n"));
+    FakeClock clk;
+    MockUpstream upstream;
+    upstream.next_reply = make_a_reply(0x7777U, "safe.example.net", {203, 0, 113, 42});
+    FilteredAsyncResolver resolver(upstream, filter, clk, &policy);
+    std::vector<std::uint8_t> cname_rep;
+    ASSERT_TRUE(resolver.resolve_wire_async(make_query(0x7777U, "bad.example.com", 1),
+                                            [&](std::vector<std::uint8_t> r) { cname_rep = std::move(r); }));
+    EXPECT_EQ(upstream.calls, 1);
+    const auto uq = awgcore::resolver::parse_dns_query(upstream.last_query);
+    ASSERT_TRUE(uq.has_value());
+    EXPECT_EQ(uq->qname, "safe.example.net");
+    ASSERT_GE(cname_rep.size(), 32U);
+    EXPECT_EQ(rd16(cname_rep, 6), 2U);
+
+    std::vector<std::uint8_t> bad_nul = {0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'a', 'd', 0, 'o', 'k', 0, 0, 1, 0, 1};
+    std::vector<std::uint8_t> bad_dot = {0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'a', '.', 'c', 'o', 'm', 0, 0, 1, 0, 1};
+    EXPECT_FALSE(awgcore::resolver::parse_dns_query(bad_nul).has_value());
+    EXPECT_FALSE(awgcore::resolver::parse_dns_query(bad_dot).has_value());
+
+    std::vector<std::uint8_t> span_blob;
+    push32(span_blob, 0xC0A7FF00U); push32(span_blob, 0xC0A90001U);  // spans 192.168.0.0/16
+    for (std::uint32_t i = 0; i < 1000U; ++i) {
+        const std::uint32_t lo = 0x5B000000U + (i << 9U);
+        push32(span_blob, lo); push32(span_blob, lo + 0xFFU);
+    }
+    const auto parsed = awgcore::policy::parse_packed_ru_intervals(span_blob);
+    EXPECT_EQ(parsed.size(), 1000U);
+    EXPECT_FALSE(awgcore::policy::contains_interval(parsed, 0xC0A80101U));
 }
 }  // namespace

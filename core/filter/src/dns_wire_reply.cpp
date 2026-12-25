@@ -135,6 +135,43 @@ std::vector<std::uint8_t> DnsFilterEngine::build_rewrite_reply(
     return serialize_pkt(resp.get());
 }
 
+std::vector<std::uint8_t> DnsFilterEngine::build_cname_target_query(
+    std::span<const std::uint8_t> query_wire, std::string_view target_cname) noexcept {
+    if (target_cname.empty()) return {};
+    PktPtr req = parse_pkt(query_wire);
+    if (!req || ldns_pkt_qdcount(req.get()) < 1) return {};
+    const ldns_rr* q_rr = ldns_rr_list_rr(ldns_pkt_question(req.get()), 0);
+    if (!q_rr) return {};
+    std::string cname(target_cname);
+    ldns_pkt* raw_q = nullptr;
+    if (ldns_pkt_query_new_frm_str(&raw_q, cname.c_str(), ldns_rr_get_type(q_rr), ldns_rr_get_class(q_rr),
+                                   ldns_pkt_rd(req.get()) ? LDNS_RD : 0) != LDNS_STATUS_OK || !raw_q) return {};
+    PktPtr out(raw_q);
+    ldns_pkt_set_id(out.get(), ldns_pkt_id(req.get()));
+    return serialize_pkt(out.get());
+}
+
+std::vector<std::uint8_t> DnsFilterEngine::merge_cname_rewrite_reply(
+    std::span<const std::uint8_t> query_wire, std::string_view target_cname,
+    std::span<const std::uint8_t> target_reply_wire, std::uint32_t ttl) noexcept {
+    PktPtr req = parse_pkt(query_wire), up = parse_pkt(target_reply_wire);
+    if (!req || ldns_pkt_qdcount(req.get()) < 1) return {};
+    const ldns_rr* q_rr = ldns_rr_list_rr(ldns_pkt_question(req.get()), 0);
+    if (!q_rr) return {};
+    PktPtr resp = build_base_reply(req.get(), up ? ldns_pkt_get_rcode(up.get()) : LDNS_RCODE_NOERROR);
+    if (!resp || !add_answer_rr(resp.get(), ldns_rr_owner(q_rr), LDNS_RR_TYPE_CNAME, ttl, std::string(target_cname))) return {};
+    if (up) {
+        const ldns_rr_list* ans = ldns_pkt_answer(up.get());
+        const std::size_t n = ans ? ldns_rr_list_rr_count(ans) : 0U;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (ldns_rr* cloned = ldns_rr_clone(ldns_rr_list_rr(ans, i))) {
+                if (!ldns_pkt_push_rr(resp.get(), LDNS_SECTION_ANSWER, cloned)) ldns_rr_free(cloned);
+            }
+        }
+    }
+    return serialize_pkt(resp.get());
+}
+
 std::vector<std::string> DnsFilterEngine::extract_response_cnames(
     std::span<const std::uint8_t> reply_wire) noexcept {
     std::vector<std::string> out;

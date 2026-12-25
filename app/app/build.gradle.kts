@@ -8,7 +8,7 @@ val appVersionCode = file("../../VERSION_CODE").readText().trim().toInt()
 val awgMinSdk = (findProperty("AWG_MIN_SDK")?.toString() ?: System.getenv("AWG_MIN_SDK") ?: "33").trim().toInt()
 require(awgMinSdk in 29..35) { "Unsupported AWG_MIN_SDK=$awgMinSdk (expected 29..35)" }
 val awgAbisRaw = (findProperty("AWG_ABIS")?.toString() ?: System.getenv("AWG_ABIS") ?: "arm64-v8a").trim()
-val awgAbis = awgAbisRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+val awgAbis = awgAbisRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 require(awgAbis.isNotEmpty() && awgAbis.all { it == "arm64-v8a" || it == "armeabi-v7a" }) {
     "Unsupported AWG_ABIS=$awgAbisRaw (expected arm64-v8a and/or armeabi-v7a)"
 }
@@ -38,7 +38,7 @@ android {
         minSdk = awgMinSdk
         targetSdk = 35
         versionCode = appVersionCode
-        versionName = "0.2.2$awgVersionSuffix"
+        versionName = "0.2.3$awgVersionSuffix"
         ndk {
             abiFilters += awgAbis
         }
@@ -55,7 +55,12 @@ android {
             path = file("../../CMakeLists.txt")
             version = System.getenv("AWG_CMAKE_VERSION") ?: "4.3.6"
             val awgScratch = System.getenv("AWG_SCRATCH")?.takeIf { it.isNotBlank() } ?: "/var/tmp"
-            val awgBuildRoot = System.getenv("AWG_BUILD_ROOT")?.takeIf { it.isNotBlank() } ?: "$awgScratch/awg-suite-gradle$awgRootSuffix"
+            val awgBaseRoot = System.getenv("AWG_BUILD_ROOT")?.takeIf { it.isNotBlank() }
+            val awgBuildRoot = if (awgBaseRoot != null) {
+                if (awgRootSuffix.isNotEmpty() && !awgBaseRoot.endsWith(awgRootSuffix)) "$awgBaseRoot$awgRootSuffix" else awgBaseRoot
+            } else {
+                "$awgScratch/awg-suite-gradle$awgRootSuffix"
+            }
             buildStagingDirectory = file("$awgBuildRoot/cxx")
         }
     }
@@ -84,6 +89,10 @@ android {
             initWith(getByName("debug"))
             isDebuggable = true
             manifestPlaceholders["ctrlExported"] = "true"
+            ndk {
+                abiFilters.clear()
+                abiFilters += "arm64-v8a"
+            }
             externalNativeBuild {
                 cmake {
                     arguments += listOf("-DAWG_ANDROID_HWASAN=ON")
@@ -110,6 +119,12 @@ android {
     }
 }
 
+androidComponents {
+    beforeVariants(selector().withBuildType("hwasan")) {
+        it.enable = "arm64-v8a" in awgAbis
+    }
+}
+
 val copyAsanRuntime = tasks.register("copyAsanRuntime") {
     val sdkRoot = System.getenv("ANDROID_HOME") ?: "/srv/ssd/Android"
     val ndkToolchain = File(sdkRoot, "ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64")
@@ -120,6 +135,8 @@ val copyAsanRuntime = tasks.register("copyAsanRuntime") {
         ?: error("Missing NDK clang runtime dir")
     val jniOut = asanJniLibsDir.get().asFile
     val resOut = asanResDir.get().asFile
+    inputs.property("abis", awgAbis.joinToString(","))
+    inputs.property("ndkVersion", "30.0.16248370")
     outputs.dirs(jniOut, resOut)
     doLast {
         jniOut.deleteRecursively()

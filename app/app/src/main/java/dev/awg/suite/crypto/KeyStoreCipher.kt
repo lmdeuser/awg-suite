@@ -89,7 +89,11 @@ class KeyStoreCipher(
     private fun isStrongBoxUnavailable(t: Throwable): Boolean {
         var cur: Throwable? = t
         while (cur != null) {
-            if (cur is StrongBoxFallbackException || cur is StrongBoxUnavailableException) return true
+            if (cur is StrongBoxFallbackException ||
+                cur is StrongBoxUnavailableException ||
+                cur is java.security.ProviderException ||
+                cur is java.security.InvalidAlgorithmParameterException
+            ) return true
             if (cur.javaClass.name == "android.security.keystore.StrongBoxUnavailableException") return true
             cur = cur.cause
         }

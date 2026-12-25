@@ -567,4 +567,21 @@ TEST(AwgCodecTest, GatewayTopLevelTransportExpiresAtAndConfRoundTrip) {
     ASSERT_EQ(rt.value.peers.size(), 1U);
     EXPECT_EQ(rt.value.peers[0].endpoint, "198.51.100.44:44321");
 }
+
+TEST(AwgCodecTest, SchemelessBase64UrlAutoImportAndStrictBase64Padding) {
+    const auto parsed = parse_conf(
+        "[Interface]\nPrivateKey = " + test_key(41) + "\nAddress = 10.9.0.2/32\n"
+        "[Peer]\nPublicKey = " + test_key(42) + "\nAllowedIPs = 0.0.0.0/0\nEndpoint = 198.51.100.9:51820\n");
+    ASSERT_TRUE(parsed.ok);
+    const auto uri = export_profile_vpn_uri(parsed.value, "Schemeless");
+    ASSERT_TRUE(uri.ok);
+    const std::string schemeless = uri.value.substr(6);
+    EXPECT_TRUE(import_vpn_uri_or_json(schemeless).ok);
+    const auto auto_imp = import_profile_auto("  " + schemeless + "\n", "");
+    ASSERT_TRUE(auto_imp.ok) << auto_imp.error;
+    EXPECT_EQ(auto_imp.value.name, "Schemeless");
+    EXPECT_FALSE(base64_decode("YWJj==").ok);
+    EXPECT_FALSE(base64_decode("YW=").ok);
+    EXPECT_TRUE(base64_decode("YWJ=").ok);
+}
 }  // namespace
