@@ -84,6 +84,12 @@
     <string name="import_error_empty">Paste or pick a valid vpn://, .vpn, or .conf</string>
     <string name="import_error_invalid">Invalid config or unsupported key format</string>
     <string name="import_error_qr">No valid QR code found in image</string>
+    <string name="banner_private_dns_action">Turn off Android Private DNS to connect (tap to open settings)</string>
+    <string name="fake_gps_setup_title">Enable Fake GPS in Android</string>
+    <string name="fake_gps_setup_dev_msg">In Developer options, open "Select mock location app" and choose AWG Suite. Return here afterwards and Fake GPS will activate automatically.</string>
+    <string name="fake_gps_setup_dev_btn">Open Developer options</string>
+    <string name="fake_gps_setup_about_msg">Android requires Developer options for mock location:\n1. Open "About phone" and tap "Build number" (or firmware/MIUI version) 7 times.\n2. Return here to jump straight to Developer options and select AWG Suite.</string>
+    <string name="fake_gps_setup_about_btn">Open About phone</string>
     <string name="ssh_title">Self-hosted VPS (SSH)</string>
     <string name="ssh_host_hint">Host or IP</string>
     <string name="ssh_port_hint">Port (22)</string>

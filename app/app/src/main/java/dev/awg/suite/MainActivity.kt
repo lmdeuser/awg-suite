@@ -52,6 +52,8 @@ class MainActivity : Activity() {
     private lateinit var tabViews: Map<MainTab, View>
     private var lastLiveStateKey: String = ""
     private var cachedServers: List<ServerItem> = emptyList()
+    private var waitingForPrivateDnsOff: Boolean = false
+    private var privateDnsBannerShowing: Boolean = false
     private val vpnListener: (VpnStateSnapshot) -> Unit = { snap ->
         ui {
             val key = "${snap.state.name}|${snap.activeCountryCode}|${snap.errorReason}"
@@ -136,6 +138,8 @@ class MainActivity : Activity() {
             pendingSwitchRawProto = savedInstanceState.getString(STATE_SWITCH_RAW_PROTO, "").orEmpty()
             pendingSwitchCountry = savedInstanceState.getString(STATE_SWITCH_COUNTRY)
             pendingCaptchaCountry = savedInstanceState.getString(STATE_CAPTCHA_COUNTRY)
+            flow.fakeGpsSetupStage = savedInstanceState.getInt(STATE_FAKE_GPS_STAGE, 0)
+            waitingForPrivateDnsOff = savedInstanceState.getBoolean(STATE_PRIVATE_DNS_WAIT, false)
             MainTab.values().forEach { navState.saveScroll(it, savedInstanceState.getInt(STATE_SCROLL_PREFIX + it.name, 0)) }
             MainTab.values().firstOrNull { it.name == savedInstanceState.getString(STATE_TAB) } ?: MainTab.HOME
         } else (if (isDebuggable) parseTab(intent.getStringExtra("initial_tab")) else null) ?: MainTab.HOME
@@ -172,6 +176,20 @@ class MainActivity : Activity() {
             }
         }
     }
+    override fun onResume() {
+        super.onResume()
+        if (!isPreviewFixture) {
+            flow.syncFakeGpsWithSystem(settingsView, autoEnableIfPending = true)
+            val snap = VpnUiState.snapshot()
+            if (waitingForPrivateDnsOff && !isPrivateDnsBlocking()) {
+                waitingForPrivateDnsOff = false
+                clearPrivateDnsBanner()
+                if (snap.state == VpnConnectionState.ERROR && snap.errorReason == "private_dns_required") {
+                    handlePowerClick()
+                }
+            }
+        }
+    }
     override fun onStop() { if (!isPreviewFixture) VpnUiState.removeListener(vpnListener); super.onStop() }
     override fun onDestroy() {
         sshExec.shutdownNow()
@@ -189,6 +207,8 @@ class MainActivity : Activity() {
         outState.putString(STATE_SWITCH_RAW_PROTO, pendingSwitchRawProto)
         outState.putString(STATE_SWITCH_COUNTRY, pendingSwitchCountry)
         outState.putString(STATE_CAPTCHA_COUNTRY, pendingCaptchaCountry)
+        outState.putInt(STATE_FAKE_GPS_STAGE, flow.fakeGpsSetupStage)
+        outState.putBoolean(STATE_PRIVATE_DNS_WAIT, waitingForPrivateDnsOff)
         MainTab.values().forEach { outState.putInt(STATE_SCROLL_PREFIX + it.name, navState.scrollFor(it)) }
         super.onSaveInstanceState(outState)
     }
@@ -315,10 +335,33 @@ class MainActivity : Activity() {
         serversView.setSubscriptionInfo(!noKey, uiStore.subscriptionName())
         serversView.render(servers, activeCode, uiStore.favorites()); serversView.setMyServers(flow.loadMyServerItems(), activeCode)
         routesView.render(RoutesStore.load(this)); protectionView.refresh(); flow.renderSettings(settingsView)
+        if (snap.state == VpnConnectionState.ERROR && snap.errorReason == "private_dns_required") {
+            privateDnsBannerShowing = true
+            showBanner(getString(R.string.banner_private_dns_action), true) {
+                waitingForPrivateDnsOff = true
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS)) }
+            }
+        } else if (privateDnsBannerShowing || waitingForPrivateDnsOff) {
+            waitingForPrivateDnsOff = false
+            clearPrivateDnsBanner()
+        }
     }
+    private fun clearPrivateDnsBanner() {
+        if (privateDnsBannerShowing) {
+            privateDnsBannerShowing = false
+            bannerView.visibility = View.GONE
+            bannerView.setOnClickListener(null)
+            bannerView.isClickable = false
+        }
+    }
+    private fun isPrivateDnsBlocking(): Boolean = runCatching {
+        android.provider.Settings.Global.getString(contentResolver, "private_dns_mode")?.trim()?.equals("hostname", ignoreCase = true) == true
+    }.getOrDefault(false)
     private fun handlePowerClick() {
         val st = VpnUiState.snapshot().state
         if (st == VpnConnectionState.CONNECTED || st == VpnConnectionState.CONNECTING || st == VpnConnectionState.RECONNECTING) {
+            waitingForPrivateDnsOff = false
+            clearPrivateDnsBanner()
             startForegroundService(Intent(this, AwgVpnService::class.java).setAction(AwgVpnService.ACTION_UI_DISCONNECT)); return
         }
         pendingSwitchCountry = null; pendingSwitchCaptcha = null
@@ -436,9 +479,15 @@ class MainActivity : Activity() {
         }.onFailure { showBanner(getString(R.string.import_error_invalid), true) }
     }
     private fun ui(block: () -> Unit) { mainHandler.post { if (!isDestroyed) block() } }
-    private fun showBanner(msg: String, isError: Boolean) { bannerView.text = msg; bannerView.setTextColor(if (isError) AmoledTheme.RED_ERROR else AmoledTheme.MINT); bannerView.visibility = View.VISIBLE }
+    private fun showBanner(msg: String, isError: Boolean, onClick: (() -> Unit)? = null) {
+        bannerView.text = msg
+        bannerView.setTextColor(if (isError) AmoledTheme.RED_ERROR else AmoledTheme.MINT)
+        bannerView.visibility = View.VISIBLE
+        bannerView.isClickable = onClick != null
+        bannerView.setOnClickListener(onClick?.let { cb -> View.OnClickListener { cb() } })
+    }
     private fun scrollViewFor(tab: MainTab): ScrollView? = (tabViews[tab] as? ScrollView) ?: (tabViews[tab] as? ViewGroup)?.let { vg -> (0 until vg.childCount).map { vg.getChildAt(it) }.filterIsInstance<ScrollView>().firstOrNull() }
     private fun parseTab(raw: String?) = MainTab.values().firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
     private fun dp(v: Float): Int = AmoledTheme.dp(this, v)
-    companion object { private const val REQ_VPN_PREPARE = 1001; private const val REQ_CAPTCHA = 1002; private const val REQ_PICK_CONFIG = 1003; private const val REQ_PICK_QR = 1004; private const val REQ_SAVE_FILE = 1005; private const val REQ_PICK_SSH_KEY = 1006; private const val REQ_SCAN_QR = 1007; private const val STATE_TAB = "selected_tab"; private const val STATE_QR_TARGET = "qr_target"; private const val STATE_QR_URI = "qr_uri"; private const val STATE_QR_PREFILL = "qr_prefill"; private const val STATE_SWITCH_RAW_ID = "switch_raw_id"; private const val STATE_SWITCH_RAW_PROTO = "switch_raw_proto"; private const val STATE_SWITCH_COUNTRY = "switch_country"; private const val STATE_CAPTCHA_COUNTRY = "captcha_country"; private const val STATE_SCROLL_PREFIX = "scroll_" }
+    companion object { private const val REQ_VPN_PREPARE = 1001; private const val REQ_CAPTCHA = 1002; private const val REQ_PICK_CONFIG = 1003; private const val REQ_PICK_QR = 1004; private const val REQ_SAVE_FILE = 1005; private const val REQ_PICK_SSH_KEY = 1006; private const val REQ_SCAN_QR = 1007; private const val STATE_TAB = "selected_tab"; private const val STATE_QR_TARGET = "qr_target"; private const val STATE_QR_URI = "qr_uri"; private const val STATE_QR_PREFILL = "qr_prefill"; private const val STATE_SWITCH_RAW_ID = "switch_raw_id"; private const val STATE_SWITCH_RAW_PROTO = "switch_raw_proto"; private const val STATE_SWITCH_COUNTRY = "switch_country"; private const val STATE_CAPTCHA_COUNTRY = "captcha_country"; private const val STATE_FAKE_GPS_STAGE = "fake_gps_stage"; private const val STATE_PRIVATE_DNS_WAIT = "private_dns_wait"; private const val STATE_SCROLL_PREFIX = "scroll_" }
 }

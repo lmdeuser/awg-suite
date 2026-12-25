@@ -10,12 +10,19 @@ import dev.awg.suite.ui.SettingsStore
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
+        val act = intent?.action ?: return
+        val isBoot = act == Intent.ACTION_BOOT_COMPLETED
+        val isReplaced = act == Intent.ACTION_MY_PACKAGE_REPLACED
+        if (!isBoot && !isReplaced) return
         val appCtx = context.applicationContext ?: context
+        val autoPrefs = appCtx.getSharedPreferences("awg_auto_state", Context.MODE_PRIVATE)
         val alwaysOn = runCatching {
             Settings.Secure.getString(appCtx.contentResolver, "always_on_vpn_app") == appCtx.packageName
         }.getOrDefault(false)
-        val autostart = SettingsStore.load(appCtx).autostartEnabled || alwaysOn
+        val autostart = (isBoot && SettingsStore.load(appCtx).autostartEnabled) ||
+            alwaysOn ||
+            (isReplaced && autoPrefs.getBoolean("desired_connected", false))
+        if (isBoot && !autostart) autoPrefs.edit().putBoolean("desired_connected", false).apply()
         val killSwitch = ProtectionStore.load(appCtx).killSwitch
         if (!autostart && !killSwitch) return
         if (VpnService.prepare(appCtx) != null) return

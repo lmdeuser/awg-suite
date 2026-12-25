@@ -1,9 +1,12 @@
 package dev.awg.suite.ui
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.AppOpsManager
 import android.content.Intent
 import android.net.*
 import android.os.*
+import android.provider.Settings
 import android.widget.Toast
 import dev.awg.suite.*
 import dev.awg.suite.ctrl.SubCtrlHandler
@@ -26,8 +29,10 @@ class UiFlowCoordinator(
     private val bgExec = Executors.newSingleThreadExecutor()
     private val importer by lazy { ProfileImporter(FilesDirIpc.fromFilesDir(activity.filesDir)) }
     private val gwStore by lazy { GatewayConfigStore.forContext(activity) }
+    var fakeGpsSetupStage: Int = 0
+    private var fakeGpsSetupDialog: AlertDialog? = null
 
-    fun shutdown() { bgExec.shutdownNow() }
+    fun shutdown() { fakeGpsSetupDialog?.dismiss(); fakeGpsSetupDialog = null; bgExec.shutdownNow() }
 
     fun resolveNetHandle(): Long {
         val cm = activity.getSystemService(ConnectivityManager::class.java)
@@ -412,28 +417,14 @@ class UiFlowCoordinator(
         settingsView.onFakeGpsToggle = { enabled ->
             val binder = SubCtrlHandler.sharedGeoBinder(activity)
             if (!enabled) {
+                fakeGpsSetupStage = 0
                 uiStore.setFakeGpsEnabled(false); binder.unbind(); renderSettings(settingsView, false)
+            } else if (!isMockLocationAllowed()) {
+                uiStore.setFakeGpsEnabled(false); binder.unbind(); renderSettings(settingsView, true)
+                showFakeGpsSetupDialog(settingsView)
             } else {
-                val vpnState = VpnUiState.snapshot().state
-                val place = if (vpnState == VpnConnectionState.CONNECTED || vpnState == VpnConnectionState.CONNECTING) {
-                    SubCtrlHandler.resolveGeoPlace(activity, uiStore.activeCountryCode().orEmpty())
-                } else null
-                if (place != null) {
-                    val bound = runCatching { binder.bindForPlace(place, SubCtrlHandler.loadGeoConfig(activity)) }.getOrNull()
-                    if (bound?.applied == true) {
-                        uiStore.setFakeGpsEnabled(true); renderSettings(settingsView, false)
-                    } else {
-                        binder.unbind()
-                        val denied = bound == null || bound.reason == "mock_location_denied"
-                        uiStore.setFakeGpsEnabled(false); renderSettings(settingsView, denied)
-                        if (!denied) Toast.makeText(activity, bound.reason, Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    val port = AndroidMockProviderPort(activity)
-                    val ok = runCatching { port.registerAll() }.getOrDefault(false)
-                    if (ok) runCatching { port.unregisterAll() }
-                    uiStore.setFakeGpsEnabled(ok); renderSettings(settingsView, !ok)
-                }
+                fakeGpsSetupStage = 0
+                enableFakeGpsInternal(settingsView)
             }
         }
         settingsView.onProtocolClick = { bgExec.execute { val st = runCatching { AwgCoreBridge.nativeAwgWatchdogStatusJson() }.getOrDefault("{}"); main.post { DiagnosticsDialogs.showProtocolDialog(activity, st) } } }
@@ -513,10 +504,105 @@ class UiFlowCoordinator(
         }
     }
 
+    fun isMockLocationAllowed(): Boolean = runCatching {
+        val aom = activity.getSystemService(AppOpsManager::class.java) ?: return@runCatching false
+        aom.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), activity.packageName) == AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+
+    fun isDeveloperOptionsEnabled(): Boolean = runCatching {
+        Settings.Global.getInt(activity.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
+    }.getOrDefault(false)
+
+    fun syncFakeGpsWithSystem(settingsView: SettingsPanelView, autoEnableIfPending: Boolean) {
+        val allowed = isMockLocationAllowed()
+        if (uiStore.isFakeGpsEnabled() && !allowed) {
+            fakeGpsSetupStage = 0
+            uiStore.setFakeGpsEnabled(false)
+            runCatching { SubCtrlHandler.sharedGeoBinder(activity).unbind() }
+            renderSettings(settingsView, mockDenied = true)
+            return
+        }
+        if (autoEnableIfPending && fakeGpsSetupStage > 0) {
+            when {
+                allowed -> {
+                    fakeGpsSetupStage = 0
+                    fakeGpsSetupDialog?.dismiss()
+                    enableFakeGpsInternal(settingsView)
+                }
+                fakeGpsSetupStage == 1 && isDeveloperOptionsEnabled() -> {
+                    showFakeGpsSetupDialog(settingsView)
+                }
+                else -> {
+                    fakeGpsSetupStage = 0
+                }
+            }
+        }
+    }
+
+    private fun enableFakeGpsInternal(settingsView: SettingsPanelView) {
+        val binder = SubCtrlHandler.sharedGeoBinder(activity)
+        val snap = VpnUiState.snapshot()
+        val vpnState = snap.state
+        val activeCode = snap.activeCountryCode.ifBlank { uiStore.activeCountryCode().orEmpty() }
+        val place = if (vpnState == VpnConnectionState.CONNECTED || vpnState == VpnConnectionState.CONNECTING || vpnState == VpnConnectionState.RECONNECTING) {
+            SubCtrlHandler.resolveGeoPlace(activity, activeCode)
+        } else null
+        if (place != null) {
+            val bound = runCatching { binder.bindForPlace(place, SubCtrlHandler.loadGeoConfig(activity)) }.getOrNull()
+            if (bound?.applied == true) {
+                uiStore.setFakeGpsEnabled(true); renderSettings(settingsView, false)
+            } else {
+                binder.unbind()
+                val denied = bound == null || bound.reason == "mock_location_denied"
+                uiStore.setFakeGpsEnabled(false); renderSettings(settingsView, denied)
+                if (denied) showFakeGpsSetupDialog(settingsView)
+                else Toast.makeText(activity, bound.reason, Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            runCatching { binder.unbind() }
+            val port = AndroidMockProviderPort(activity)
+            val ok = runCatching { port.registerAll() }.getOrDefault(false)
+            if (ok) runCatching { port.unregisterAll() }
+            uiStore.setFakeGpsEnabled(ok); renderSettings(settingsView, !ok)
+            if (!ok) showFakeGpsSetupDialog(settingsView)
+        }
+    }
+
+    private fun showFakeGpsSetupDialog(settingsView: SettingsPanelView) {
+        if (activity.isDestroyed || activity.isFinishing) return
+        fakeGpsSetupDialog?.dismiss()
+        val devOn = isDeveloperOptionsEnabled()
+        val msgRes = if (devOn) R.string.fake_gps_setup_dev_msg else R.string.fake_gps_setup_about_msg
+        val btnRes = if (devOn) R.string.fake_gps_setup_dev_btn else R.string.fake_gps_setup_about_btn
+        val action = if (devOn) Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS else Settings.ACTION_DEVICE_INFO_SETTINGS
+        fakeGpsSetupDialog = AmoledTheme.disableForceDark(
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.fake_gps_setup_title)
+                .setMessage(msgRes)
+                .setPositiveButton(btnRes) { _, _ ->
+                    fakeGpsSetupStage = if (devOn) 2 else 1
+                    runCatching { activity.startActivity(Intent(action)) }
+                        .onFailure { runCatching { activity.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+                }
+                .setNegativeButton(R.string.common_close) { _, _ ->
+                    fakeGpsSetupStage = 0
+                    renderSettings(settingsView, mockDenied = false)
+                }
+                .setOnCancelListener { fakeGpsSetupStage = 0 }
+                .show()
+        )
+    }
+
     fun renderSettings(settingsView: SettingsPanelView, mockDenied: Boolean = false) {
+        val allowed = isMockLocationAllowed()
+        val revoked = uiStore.isFakeGpsEnabled() && !allowed
+        if (revoked) {
+            uiStore.setFakeGpsEnabled(false)
+            runCatching { SubCtrlHandler.sharedGeoBinder(activity).unbind() }
+        }
         val obj = SettingsStore.parseObjectSafe(runCatching { SubCtrlHandler.handle(activity, "sub-status") }.getOrDefault("{}"))
-        val geoBind = if (obj["geo_active"] == true) (obj["geo_place_id"] as? String).orEmpty() else ""
-        settingsView.render(buildPremiumSummary(), SettingsStore.load(activity), uiStore.isFakeGpsEnabled(), geoBind, mockDenied)
+        val geoBind = if (obj["geo_active"] == true && allowed) (obj["geo_place_id"] as? String).orEmpty() else ""
+        settingsView.render(buildPremiumSummary(), SettingsStore.load(activity), uiStore.isFakeGpsEnabled() && allowed, geoBind, mockDenied || revoked)
     }
 
     fun hasSubscriptionKey(): Boolean = runCatching { gwStore.hasSecret(GatewaySecretKind.API_KEY) }.getOrDefault(false)

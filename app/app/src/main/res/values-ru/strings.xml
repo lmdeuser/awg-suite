@@ -84,6 +84,12 @@
     <string name="import_error_empty">Вставьте или выберите корректный vpn://, .vpn или .conf</string>
     <string name="import_error_invalid">Некорректный конфиг или неподдерживаемый формат ключа</string>
     <string name="import_error_qr">В изображении не найден корректный QR-код</string>
+    <string name="banner_private_dns_action">Выключите Частный DNS Android для подключения (нажмите, чтобы открыть настройки)</string>
+    <string name="fake_gps_setup_title">Настройка Fake GPS в Android</string>
+    <string name="fake_gps_setup_dev_msg">В разделе «Для разработчиков» откройте «Приложение для фиктивных местоположений» и выберите AWG Suite. Вернитесь назад — Fake GPS включится сам.</string>
+    <string name="fake_gps_setup_dev_btn">Открыть «Для разработчиков»</string>
+    <string name="fake_gps_setup_about_msg">Android требует режим разработчика для подмены геолокации:\n1. Откройте «О телефоне» и нажмите 7 раз на «Номер сборки» (или «Версия прошивки / MIUI»).\n2. Вернитесь сюда — сразу откроется раздел «Для разработчиков», где нужно выбрать AWG Suite.</string>
+    <string name="fake_gps_setup_about_btn">Открыть «О телефоне»</string>
     <string name="ssh_title">Свой VPS-сервер (SSH)</string>
     <string name="ssh_host_hint">Хост или IP</string>
     <string name="ssh_port_hint">Порт (22)</string>

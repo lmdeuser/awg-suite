@@ -139,6 +139,13 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `IBinder` (`android.os.IBinder`) | 1 | |
 | `Intent` (`android.content.Intent`) | 1 | |
 | `Intent.ACTION_BOOT_COMPLETED` (`android.content.Intent`) | 1 | |
+| `Intent.ACTION_MY_PACKAGE_REPLACED` (`android.content.Intent`) | 12 | Restore VPN or Kill Switch after in-place app upgrade |
+| `Settings.ACTION_WIRELESS_SETTINGS` (`android.provider.Settings`) | 1 | One-tap jump to Android Private DNS / network settings |
+| `Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS` (`android.provider.Settings`) | 3 | Guided jump to Developer options for Fake GPS mock-location app selection |
+| `Settings.ACTION_DEVICE_INFO_SETTINGS` (`android.provider.Settings`) | 8 | Guided jump to About phone when Developer options are disabled |
+| `Settings.ACTION_SETTINGS` (`android.provider.Settings`) | 1 | Fallback when device OEM hides specific settings intent |
+| `Settings.Global.getInt(ContentResolver, String, int)` (`android.provider.Settings`) | 17 | Read `DEVELOPMENT_SETTINGS_ENABLED` for Fake GPS guided setup |
+| `AppOpsManager.unsafeCheckOpNoThrow(String, int, String)` (`android.app.AppOpsManager`) | 29 | Read-only live sync of `OPSTR_MOCK_LOCATION` state with Android |
 | `Intent.getParcelableExtra(String)` (`android.content.Intent`) | 1 | API 29-32 fallback before typed `getParcelableExtra(String, Class)` |
 | `Intent.getParcelableExtra(String, Class)` (`android.content.Intent`) | 33 | Typed parcelable extraction for `ResultReceiver` on API 33+ |
 | `LocaleList` (`android.os.LocaleList`) | 24 | |

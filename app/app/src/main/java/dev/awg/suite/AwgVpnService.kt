@@ -22,6 +22,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.ResultReceiver
+import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
 import dev.awg.suite.ctrl.GatewayOpOutcome
@@ -47,6 +48,7 @@ import dev.awg.suite.tile.AwgTileService
 import dev.awg.suite.ui.AppRouteMode
 import dev.awg.suite.ui.ProtectionStore
 import dev.awg.suite.ui.RoutesStore
+import dev.awg.suite.ui.SettingsStore
 import java.io.Closeable
 import java.io.File
 import java.net.InetAddress
@@ -56,6 +58,8 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class AwgVpnService : VpnService() {
@@ -80,6 +84,15 @@ class AwgVpnService : VpnService() {
     @Volatile private var lastRebindMs: Long = 0L
     @Volatile private var captchaLeaseUntilMs: Long = 0L
     @Volatile private var activeNotificationText: String = "Tunnel standby"
+    @Volatile private var recoveryState = RecoveryState()
+    @Volatile private var connectedSinceEpochMs: Long = 0L
+    @Volatile private var waitingForNetwork: Boolean = false
+    @Volatile private var reconnectAttempt: Int = 0
+    @Volatile private var lastStartId: Int = 0
+    @Volatile private var desiredConnectedMem: Boolean? = null
+    private val autoStateLock = Any()
+    private val recoveryInFlight = AtomicBoolean(false)
+    private val failedCountryCooldowns = ConcurrentHashMap<String, Long>()
     private var subRuntime: SubscriptionRuntime? = null
     private var subRuntimeKey: String = ""
     private val physicalNetworks = LinkedHashMap<Long, Network>()
@@ -88,53 +101,118 @@ class AwgVpnService : VpnService() {
     private val statsHandler = Handler(Looper.getMainLooper())
     @Volatile private var statsTickerRunning = false
     @Volatile private var statsTickGen = 0
+    @Volatile private var statsTickSid = 0
+    private val statsSessionId = AtomicInteger(0)
+    private val autoReconnectRunnable = Runnable {
+        if (destroyed || !isDesiredConnected() || nativeTunnelActive || activeOps.get() > 0) return@Runnable
+        val nh = synchronized(netLock) { currentPhysicalNetHandle }
+        if (nh == 0L) {
+            waitingForNetwork = true
+            VpnUiState.setState(VpnConnectionState.RECONNECTING)
+            updateNotification("Waiting for network...")
+            return@Runnable
+        }
+        Log.i(TAG, "auto_reconnect attempt=$reconnectAttempt net_handle=$nh")
+        handleUiConnect(Intent(this, AwgVpnService::class.java).apply { action = ACTION_UI_CONNECT }, lastStartId)
+    }
     private val statsTicker = object : Runnable {
         override fun run() {
             val gen = statsTickGen
-            if (!statsTickerRunning || !nativeTunnelActive || connectGen.get() != gen) return
+            val sid = statsTickSid
+            if (!statsTickerRunning || !nativeTunnelActive || connectGen.get() != gen || statsSessionId.get() != sid) return
             statsExec.execute {
-                if (!statsTickerRunning || !nativeTunnelActive || connectGen.get() != gen) return@execute
+                if (!statsTickerRunning || !nativeTunnelActive || connectGen.get() != gen || statsSessionId.get() != sid) return@execute
                 val json = runCatching { AwgCoreBridge.nativeNetstackStatsJson() }.getOrDefault("")
                 val (rx, tx) = VpnUiState.parseNetstackBytes(json)
+                val wd = TunnelRecoveryLogic.parseWatchdogJson(runCatching { AwgCoreBridge.nativeAwgWatchdogStatusJson() }.getOrDefault(""))
+                val uiStore = SubCtrlHandler.sharedUiStore(this@AwgVpnService)
+                val gwStore = GatewayConfigStore.forContext(this@AwgVpnService)
+                val hasKey = runCatching { gwStore.hasSecret(GatewaySecretKind.API_KEY) }.getOrDefault(false)
+                val savedIds = if (hasKey) runCatching { ProfileImporter(FilesDirIpc.fromFilesDir(filesDir)).listSavedIds().toSet() }.getOrDefault(emptySet()) else emptySet()
+                val expiresAt = if (hasKey) uiStore.loadAccountInfo()?.publicKeyExpiresAt.orEmpty() else ""
+                val keyExpiringSoon = expiresAt.isNotEmpty() && SubscriptionClient().isKeyExpiringSoon(expiresAt)
+                val servicesCount = if (hasKey) uiStore.loadServices().size else 0
+                val nh = synchronized(netLock) { currentPhysicalNetHandle }
                 var delayMs = 1000L
-                var rebindNh = 0L
-                var becameConnected = false
+                var becomeConnected = false
+                var action = RecoveryAction.NONE
+                var activeCode = ""
+                var shouldCheckMaint = false
                 synchronized(tunnelLock) {
-                    if (connectGen.get() != gen || !nativeTunnelActive) return@execute
+                    if (destroyed || connectGen.get() != gen || statsSessionId.get() != sid || !nativeTunnelActive) return@execute
                     VpnUiState.recordSample(rx, tx)
-                    val snap = VpnUiState.snapshot()
-                    if (snap.state == VpnConnectionState.CONNECTING) {
-                        val wdJson = runCatching { AwgCoreBridge.nativeAwgWatchdogStatusJson() }.getOrDefault("")
-                        val hs = Regex(""""last_handshake_s"\s*:\s*(-?\d+)""").find(wdJson)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-                        val now = System.currentTimeMillis()
-                        if (hs > 0L || rx > 0L) {
-                            VpnUiState.setState(VpnConnectionState.CONNECTED, activeCountryCode = snap.activeCountryCode.ifEmpty { null })
-                            becameConnected = true
-                        } else {
-                            val nh = synchronized(netLock) { currentPhysicalNetHandle }
-                            if (connectingStartedMs > 0L && now - connectingStartedMs >= 15_000L && now - lastRebindMs >= 15_000L && nh != 0L) {
-                                lastRebindMs = now
-                                rebindNh = nh
-                            }
-                            delayMs = 400L
-                        }
+                    var snap = VpnUiState.snapshot()
+                    activeCode = snap.activeCountryCode.ifBlank { uiStore.activeCountryCode().orEmpty() }
+                    val isInitial = snap.state == VpnConnectionState.CONNECTING
+                    if ((isInitial || snap.state == VpnConnectionState.RECONNECTING) &&
+                        TunnelRecoveryLogic.hasFreshTrafficOrHandshake(recoveryState, wd, isInitialConnect = isInitial)
+                    ) {
+                        VpnUiState.setState(VpnConnectionState.CONNECTED, activeCountryCode = activeCode.ifEmpty { null })
+                        snap = VpnUiState.snapshot()
+                        becomeConnected = true
+                        reconnectAttempt = 0
+                        connectedSinceEpochMs = System.currentTimeMillis()
                     }
+                    val canAutoRefresh = hasKey && isDesiredConnected() && activeCode.isNotEmpty() && activeCode !in savedIds
+                    val res = TunnelRecoveryLogic.evaluateTick(
+                        state = recoveryState, sample = wd, uiState = snap.state,
+                        nowMonotonicMs = SystemClock.uptimeMillis(), nowBoottimeMs = SystemClock.elapsedRealtime(),
+                        nowEpochS = System.currentTimeMillis() / 1000L,
+                        canAutoRefresh = canAutoRefresh, canFailover = canAutoRefresh && servicesCount > 1,
+                        hasPhysicalNetwork = nh != 0L, keyExpiringSoon = keyExpiringSoon,
+                    )
+                    recoveryState = res.first
+                    action = if (isDesiredConnected()) res.second else RecoveryAction.NONE
+                    delayMs = when {
+                        nh == 0L -> 2000L
+                        snap.state == VpnConnectionState.CONNECTING || snap.state == VpnConnectionState.RECONNECTING -> 500L
+                        else -> 1000L
+                    }
+                    shouldCheckMaint = snap.state == VpnConnectionState.CONNECTED && connectedSinceEpochMs > 0L && action == RecoveryAction.NONE
                 }
-                if (becameConnected) AwgTileService.syncState(this@AwgVpnService, true)
-                if (rebindNh != 0L) {
-                    Log.i(TAG, "handshake_stall_rebind net_handle=$rebindNh")
-                    runCatching { AwgCoreBridge.nativeOnNetworkChanged(rebindNh) }
+                if (becomeConnected && !destroyed && connectGen.get() == gen && statsSessionId.get() == sid) {
+                    AwgTileService.syncState(this@AwgVpnService, true)
+                    updateNotification(getString(R.string.notif_tunnel_active))
                 }
-                if (statsTickerRunning && nativeTunnelActive && connectGen.get() == gen) {
+                when (action) {
+                    RecoveryAction.PROACTIVE_REBIND -> if (nh != 0L && !destroyed && connectGen.get() == gen && statsSessionId.get() == sid) {
+                        Log.i(TAG, "doze_proactive_rebind net_handle=$nh")
+                        runCatching { AwgCoreBridge.nativeOnNetworkChanged(nh) }
+                    }
+                    RecoveryAction.REBIND -> if (nh != 0L && !destroyed && connectGen.get() == gen && statsSessionId.get() == sid) {
+                        Log.i(TAG, "auto_heal_rebind net_handle=$nh")
+                        synchronized(tunnelLock) {
+                            if (!destroyed && connectGen.get() == gen && statsSessionId.get() == sid && nativeTunnelActive) {
+                                VpnUiState.setState(VpnConnectionState.RECONNECTING, activeCountryCode = activeCode.ifEmpty { null })
+                                updateNotification("Reconnecting...")
+                            }
+                        }
+                        runCatching { AwgCoreBridge.nativeOnNetworkChanged(nh) }
+                    }
+                    RecoveryAction.REFRESH_CONFIG, RecoveryAction.FAILOVER_COUNTRY, RecoveryAction.ROTATE_KEY ->
+                        triggerAutonomousRecovery(action, activeCode, gen, sid)
+                    RecoveryAction.NONE -> Unit
+                }
+                if (shouldCheckMaint) {
+                    TunnelAutoMaintenance.maybeRun(
+                        ctx = this@AwgVpnService,
+                        connectedSinceEpochMs = connectedSinceEpochMs,
+                        hasPremiumKey = hasKey,
+                        isStillConnected = { !destroyed && connectGen.get() == gen && statsSessionId.get() == sid && nativeTunnelActive },
+                        refreshSubscription = { refreshSubscriptionInBackground(gwStore, uiStore) },
+                    )
+                }
+                if (statsTickerRunning && nativeTunnelActive && connectGen.get() == gen && statsSessionId.get() == sid) {
                     statsHandler.postDelayed(this, delayMs)
                 }
             }
         }
     }
 
-    private fun startStatsTicker(gen: Int) {
+    private fun startStatsTicker(gen: Int, sid: Int) {
         statsHandler.removeCallbacks(statsTicker)
         statsTickGen = gen
+        statsTickSid = sid
         statsTickerRunning = true
         val initialDelay = if (VpnUiState.snapshot().state == VpnConnectionState.CONNECTING) 400L else 1000L
         statsHandler.postDelayed(statsTicker, initialDelay)
@@ -246,18 +324,139 @@ class AwgVpnService : VpnService() {
             }
         }
         if (changed) {
+            synchronized(tunnelLock) {
+                recoveryState = TunnelRecoveryLogic.onNetworkChanged(recoveryState, SystemClock.uptimeMillis())
+            }
             if (tunFd != null || nativeTunnelActive) {
                 runCatching { setUnderlyingNetworks(if (net != null) arrayOf(net) else emptyArray()) }
             }
             ResolverRuntime.onNetworkChanged(nh)
             Log.i(TAG, "physical_net_changed reason=$reason net_handle=$nh")
+            if (nh != 0L && waitingForNetwork && isDesiredConnected() && !nativeTunnelActive && !destroyed && !recoveryInFlight.get()) {
+                waitingForNetwork = false
+                reconnectAttempt = 0
+                scheduleAutoReconnect(500L)
+            }
         }
+    }
+
+    private fun autoPrefs() = getSharedPreferences("awg_auto_state", MODE_PRIVATE)
+    private fun isDesiredConnected(): Boolean = synchronized(autoStateLock) {
+        desiredConnectedMem ?: autoPrefs().getBoolean("desired_connected", false).also { desiredConnectedMem = it }
+    }
+    private fun setDesiredConnected(v: Boolean) = synchronized(autoStateLock) {
+        desiredConnectedMem = v; autoPrefs().edit().putBoolean("desired_connected", v).apply()
+    }
+    private fun cityResolver(): (String) -> String {
+        val places = SubCtrlHandler.loadGeoPlaces(this)
+        return { cc -> GeoPlaces.findByCountry(places, cc)?.label?.substringBefore(',') ?: "" }
+    }
+    private fun scheduleAutoReconnect(delayMs: Long = TunnelRecoveryLogic.reconnectBackoffMs(reconnectAttempt++)) {
+        if (!destroyed && isDesiredConnected()) { statsHandler.removeCallbacks(autoReconnectRunnable); statsHandler.postDelayed(autoReconnectRunnable, delayMs) }
+    }
+    private fun cancelAutoReconnect() = statsHandler.removeCallbacks(autoReconnectRunnable)
+
+    private fun abortAutonomousRecovery(reason: String, expectedGen: Int, expectedSid: Int) {
+        Log.w(TAG, "auto_recovery_stopped reason=$reason")
+        setDesiredConnected(false)
+        waitingForNetwork = false
+        cancelAutoReconnect()
+        synchronized(tunnelLock) {
+            if (destroyed || connectGen.get() != expectedGen || statsSessionId.get() != expectedSid) return@synchronized
+            teardownTunnelLocked(stopNative = true, bumpGen = true, state = VpnConnectionState.ERROR, errorReason = reason, enterKillSwitch = true)
+        }
+        statsHandler.post { if (!destroyed) stopServiceIfNoKillSwitch(lastStartId) }
+    }
+
+    private fun triggerAutonomousRecovery(action: RecoveryAction, currentCode: String, expectedGen: Int, expectedSid: Int) {
+        if (!recoveryInFlight.compareAndSet(false, true)) return
+        subOpExec.execute {
+            try {
+                if (destroyed || connectGen.get() != expectedGen || statsSessionId.get() != expectedSid || !isDesiredConnected()) return@execute
+                val gwStore = GatewayConfigStore.forContext(this); val uiStore = SubCtrlHandler.sharedUiStore(this)
+                val gwConfig = runCatching { gwStore.loadBootstrap() }.getOrNull() ?: return@execute
+                val kb = runCatching { gwStore.getSecret(GatewaySecretKind.API_KEY) }.getOrNull() ?: return@execute
+                val apiKey = try { kb.toString(Charsets.UTF_8) } finally { kb.fill(0) }
+                if (apiKey.isBlank()) return@execute
+                val (_, nh) = resolvePhysicalNetwork(getSystemService(ConnectivityManager::class.java))
+                if (nh == 0L) return@execute
+                val now = SystemClock.elapsedRealtime()
+                val targetCode = if (action == RecoveryAction.FAILOVER_COUNTRY) {
+                    failedCountryCooldowns[currentCode.uppercase(Locale.ROOT)] = now + TunnelRecoveryLogic.FAILURE_COOLDOWN_MS
+                    TunnelRecoveryLogic.pickBestCountry(uiStore.loadServices(), uiStore.favorites(), setOf(currentCode), failedCountryCooldowns, now) ?: currentCode
+                } else currentCode
+                if (targetCode.isBlank()) return@execute
+                if (action != RecoveryAction.ROTATE_KEY) {
+                    synchronized(tunnelLock) {
+                        if (!destroyed && connectGen.get() == expectedGen && statsSessionId.get() == expectedSid) {
+                            VpnUiState.setState(VpnConnectionState.RECONNECTING, activeCountryCode = currentCode.ifEmpty { null })
+                            updateNotification("Reconnecting...")
+                        }
+                    }
+                }
+                Log.i(TAG, "auto_recovery action=$action from=$currentCode to=$targetCode")
+                val rt = runCatching { subscriptionClientFor(gwStore, gwConfig, apiKey, nh, uiStore) }.getOrNull() ?: return@execute
+                val protocols = uiStore.loadServices().firstOrNull { it.code.equals(targetCode, true) }?.protocols.orEmpty()
+                val proto = (uiStore.activeProtocol() ?: "awg").let { p -> if (protocols.isNotEmpty() && p !in protocols) protocols.first() else p }
+                when (val cfg = runCatching { rt.client.fetchConfig(targetCode, proto, isConnectEvent = true, availableProtocols = protocols) }.getOrNull()) {
+                    is dev.awg.suite.gateway.subscription.ConfigSuccess -> {
+                        val raw = cfg.rawConfig.ifBlank { cfg.uapiConfig }
+                        val uapi = resolveTunnelUapi(raw) ?: return@execute
+                        val iface = extractInterfaceParams(raw)
+                        val freshInfo = if (cfg.publicKeyExpiresAt.isBlank() && action == RecoveryAction.ROTATE_KEY) {
+                            runCatching { rt.client.fetchAccountInfo() }.getOrNull()?.takeIf { it.maxDevices > 0 }
+                        } else null
+                        var ok = false
+                        synchronized(tunnelLock) {
+                            if (destroyed || connectGen.get() != expectedGen || statsSessionId.get() != expectedSid) return@synchronized
+                            ok = runCatching {
+                                startTunnelSession(uapi, "ru-bypass", "", true, isLowRamDevice(), targetCode, false, iface.dns, iface, expectedGen, preserveRecovery = true)
+                            }.getOrDefault(false)
+                            if (ok) {
+                                runCatching { gwStore.putSecret(GatewaySecretKind.CACHED_CONFIG, raw.toByteArray(Charsets.UTF_8)) }
+                                uiStore.setActiveCountryCode(targetCode); uiStore.setActiveProtocol(proto)
+                                val baseInfo = freshInfo ?: uiStore.loadAccountInfo()
+                                if (baseInfo != null) {
+                                    val patched = if (cfg.publicKeyExpiresAt.isNotBlank()) baseInfo.copy(publicKeyExpiresAt = cfg.publicKeyExpiresAt) else baseInfo
+                                    uiStore.saveAccountInfo(patched)
+                                }
+                            }
+                        }
+                        if (!ok) statsHandler.post { if (!destroyed) stopServiceIfNoKillSwitch(lastStartId) }
+                    }
+                    is dev.awg.suite.gateway.subscription.ConfigCaptchaRequired -> {
+                        if (action == RecoveryAction.ROTATE_KEY) Log.w(TAG, "auto_rotate_skipped reason=captcha_required")
+                        else abortAutonomousRecovery("captcha_required", expectedGen, expectedSid)
+                    }
+                    is dev.awg.suite.gateway.subscription.ConfigFailure -> {
+                        if (!TunnelRecoveryLogic.isConfigFailureRetryable(cfg.kind, cfg.message)) {
+                            if (action == RecoveryAction.ROTATE_KEY) Log.w(TAG, "auto_rotate_skipped reason=${cfg.kind.name}")
+                            else abortAutonomousRecovery(cfg.message.ifEmpty { cfg.kind.name }, expectedGen, expectedSid)
+                        }
+                    }
+                    else -> Unit
+                }
+            } finally { recoveryInFlight.set(false) }
+        }
+    }
+
+    private fun refreshSubscriptionInBackground(gwStore: GatewayConfigStore, uiStore: SubscriptionUiStore): Boolean {
+        val gwConfig = runCatching { gwStore.loadBootstrap() }.getOrNull() ?: return false
+        val kb = runCatching { gwStore.getSecret(GatewaySecretKind.API_KEY) }.getOrNull() ?: return false
+        val apiKey = try { kb.toString(Charsets.UTF_8) } finally { kb.fill(0) }
+        if (apiKey.isBlank()) return false
+        val (_, nh) = resolvePhysicalNetwork(getSystemService(ConnectivityManager::class.java))
+        if (nh == 0L) return false
+        val rt = runCatching { subscriptionClientFor(gwStore, gwConfig, apiKey, nh, uiStore) }.getOrNull() ?: return false
+        return runCatching { SubscriptionSwitchController(rt.client, uiStore).refresh(cityResolver()); true }.getOrDefault(false)
     }
 
     private fun hasActiveRuntime(): Boolean =
         ResolverRuntime.snapshot().initialized || tunFd != null || nativeTunnelActive || killSwitchTunnel ||
+            (isDesiredConnected() && waitingForNetwork) ||
             activeOps.get() > 0 || System.currentTimeMillis() < captchaLeaseUntilMs ||
-            VpnUiState.snapshot().state == VpnConnectionState.CONNECTING
+            VpnUiState.snapshot().state == VpnConnectionState.CONNECTING ||
+            VpnUiState.snapshot().state == VpnConnectionState.RECONNECTING
 
     private fun updateNotification(text: String) {
         activeNotificationText = text
@@ -265,6 +464,7 @@ class AwgVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         ensureNotificationChannel()
         val curText = if (nativeTunnelActive || killSwitchTunnel || ResolverRuntime.snapshot().initialized) activeNotificationText else "Tunnel standby"
         val standbyNotif = buildNotification(curText)
@@ -275,7 +475,17 @@ class AwgVpnService : VpnService() {
         }
 
         if (intent == null || intent.action.isNullOrEmpty() || intent.action == "android.net.VpnService") {
-            return handleUiConnect(Intent(this, AwgVpnService::class.java).apply { action = ACTION_UI_CONNECT }, startId)
+            val alwaysOn = intent?.action == "android.net.VpnService"
+            return when {
+                alwaysOn || isDesiredConnected() ->
+                    handleUiConnect(Intent(this, AwgVpnService::class.java).apply { action = ACTION_UI_CONNECT }, startId)
+                ProtectionStore.load(this).killSwitch -> handleKillSwitchChanged(startId)
+                else -> {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf(startId)
+                    START_NOT_STICKY
+                }
+            }
         }
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (intent?.action == ACTION_API_PROBE && isDebuggable) {
@@ -364,6 +574,8 @@ class AwgVpnService : VpnService() {
             return stopTunnelSession(startId)
         }
         if (intent.action == ACTION_UI_SWITCH_COUNTRY) {
+            cancelAutoReconnect()
+            waitingForNetwork = false
             val country = intent.getStringExtra(EXTRA_COUNTRY) ?: ""
             val myId = intent.getStringExtra(EXTRA_MY_PROFILE_ID)?.trim()?.takeIf { it.isNotEmpty() }
             val explicitRaw = intent.getStringExtra(EXTRA_UAPI) ?: ""
@@ -391,6 +603,7 @@ class AwgVpnService : VpnService() {
                         )
                     }.getOrElse { failTunnelStart("tunnel_start_exception") }
                     if (started) {
+                        setDesiredConnected(true)
                         if (myId == null && raw.isNotEmpty()) {
                             runCatching { GatewayConfigStore.forContext(this).putSecret(GatewaySecretKind.CACHED_CONFIG, raw.toByteArray(Charsets.UTF_8)) }
                         }
@@ -422,14 +635,15 @@ class AwgVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun stopServiceIfNoKillSwitch(startId: Int) {
+    private fun stopServiceIfNoKillSwitch(startId: Int = lastStartId) {
         if (synchronized(tunnelLock) { killSwitchTunnel }) {
             updateNotification("Kill switch active")
             return
         }
-        if (activeOps.get() > 0 || System.currentTimeMillis() < captchaLeaseUntilMs) return
+        if (isDesiredConnected() || activeOps.get() > 0 || System.currentTimeMillis() < captchaLeaseUntilMs) return
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(startId)
+        val effId = if (startId > 0) startId else lastStartId
+        if (effId > 0) stopSelf(effId) else stopSelf()
     }
 
     private fun handleKillSwitchChanged(startId: Int): Int {
@@ -525,17 +739,25 @@ class AwgVpnService : VpnService() {
     }
 
     private fun handleUiConnect(intent: Intent, startId: Int): Int {
+        setDesiredConnected(true)
+        cancelAutoReconnect()
+        waitingForNetwork = false
         val country = intent.getStringExtra(EXTRA_COUNTRY)?.trim().orEmpty()
         val explicitUapi = intent.getStringExtra(EXTRA_UAPI)?.takeIf { it.isNotBlank() }
         val explicitMyId = intent.getStringExtra(EXTRA_MY_PROFILE_ID)?.trim()?.takeIf { it.isNotEmpty() }
         val uiStore = SubCtrlHandler.sharedUiStore(this)
+        val gwStoreCheck = GatewayConfigStore.forContext(this)
+        val hasAnyPremiumKey = runCatching { gwStoreCheck.hasSecret(GatewaySecretKind.API_KEY) }.getOrDefault(false)
         val activeCode = uiStore.activeCountryCode()?.trim()?.takeIf { it.isNotEmpty() }
         val importer = ProfileImporter(FilesDirIpc.fromFilesDir(filesDir))
         val savedIds = runCatching { importer.listSavedIds() }.getOrDefault(emptyList())
         val myId = if (explicitUapi != null) null else explicitMyId ?: activeCode?.takeIf { id ->
             (country.isEmpty() || country == id) && (id in savedIds || uiStore.loadMyProfiles().any { it.code == id })
+        } ?: if (country.isEmpty() && !hasAnyPremiumKey && savedIds.isNotEmpty()) savedIds.first() else null
+        var targetCode = country.ifEmpty {
+            if (myId != null) "" else activeCode
+                ?: TunnelRecoveryLogic.pickBestCountry(uiStore.loadServices(), uiStore.favorites(), failedUntilMs = failedCountryCooldowns, nowMs = SystemClock.elapsedRealtime()).orEmpty()
         }
-        var targetCode = country.ifEmpty { if (myId == null) activeCode.orEmpty() else "" }
         var notifyText = getString(R.string.notif_tunnel_active)
         var rawConfigForDns = ""
         var syncExpectedGen: Int? = null
@@ -565,7 +787,7 @@ class AwgVpnService : VpnService() {
             syncExpectedGen = readGen
             val expiresAt = uiStore.loadAccountInfo()?.publicKeyExpiresAt.orEmpty()
             val expired = expiresAt.isNotEmpty() && SubscriptionClient().isKeyExpiringSoon(expiresAt)
-            if (explicitUapi == null && (raw.isBlank() || expired) && targetCode.isNotEmpty() && hasApiKey) {
+            if (explicitUapi == null && (raw.isBlank() || expired || targetCode.isEmpty()) && hasApiKey) {
                 val gen = beginConnectingIfCurrent(targetCode, readGen) ?: return START_STICKY
                 val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "ru-bypass"
                 val tlsBundle = intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: ""
@@ -576,6 +798,7 @@ class AwgVpnService : VpnService() {
                     var fetchedRaw = raw
                     var fetchedExpiresAt = ""
                     var fetchedProto = ""
+                    var resolvedTarget = targetCode
                     var freshInfo: dev.awg.suite.gateway.subscription.SubscriptionAccountInfo? = null
                     var fetchSucceeded = false
                     var fetchErr = ""
@@ -589,27 +812,53 @@ class AwgVpnService : VpnService() {
                         }
                         if (!ready) return@Thread
                         val (_, nh) = resolvePhysicalNetwork(getSystemService(ConnectivityManager::class.java))
+                        if (nh == 0L) {
+                            val parked = synchronized(tunnelLock) {
+                                if (destroyed || connectGen.get() != gen || !isDesiredConnected()) false
+                                else {
+                                    waitingForNetwork = true
+                                    VpnUiState.setState(VpnConnectionState.RECONNECTING, activeCountryCode = resolvedTarget.ifEmpty { null })
+                                    true
+                                }
+                            }
+                            if (parked) Handler(Looper.getMainLooper()).post { if (!destroyed && connectGen.get() == gen && waitingForNetwork) updateNotification("Waiting for network...") }
+                            return@Thread
+                        }
                         val rt = runCatching { subscriptionClientFor(gwStore, gwConfig, apiKey, nh, uiStore) }.getOrNull()
                         if (rt != null) {
-                            val protocols = uiStore.loadServices().firstOrNull { it.code.equals(targetCode, ignoreCase = true) }?.protocols.orEmpty()
-                            val proto = uiStore.activeProtocol() ?: "awg"
-                            fetchedProto = if (protocols.isNotEmpty() && proto !in protocols) protocols.first() else proto
-                            when (val cfg = runCatching { rt.client.fetchConfig(targetCode, proto, isConnectEvent = true, availableProtocols = protocols) }.getOrNull()) {
-                                is dev.awg.suite.gateway.subscription.ConfigSuccess -> {
-                                    val eff = cfg.rawConfig.ifBlank { cfg.uapiConfig }
-                                    if (eff.isNotBlank()) {
-                                        fetchedRaw = eff
-                                        fetchedExpiresAt = cfg.publicKeyExpiresAt
-                                        fetchSucceeded = true
-                                        if (connectGen.get() == gen && !destroyed) {
-                                            freshInfo = runCatching { rt.client.fetchAccountInfo() }.getOrNull()?.takeIf { it.maxDevices > 0 }
+                            if (resolvedTarget.isEmpty()) {
+                                val svcs = runCatching { SubscriptionSwitchController(rt.client, uiStore).refresh(cityResolver()).first }.getOrDefault(emptyList())
+                                resolvedTarget = TunnelRecoveryLogic.pickBestCountry(
+                                    svcs.ifEmpty { uiStore.loadServices() }, uiStore.favorites(),
+                                    failedUntilMs = failedCountryCooldowns, nowMs = SystemClock.elapsedRealtime(),
+                                ).orEmpty()
+                            }
+                            if (resolvedTarget.isNotEmpty()) {
+                                val protocols = uiStore.loadServices().firstOrNull { it.code.equals(resolvedTarget, ignoreCase = true) }?.protocols.orEmpty()
+                                val proto = uiStore.activeProtocol() ?: "awg"
+                                fetchedProto = if (protocols.isNotEmpty() && proto !in protocols) protocols.first() else proto
+                                when (val cfg = runCatching { rt.client.fetchConfig(resolvedTarget, proto, isConnectEvent = true, availableProtocols = protocols) }.getOrNull()) {
+                                    is dev.awg.suite.gateway.subscription.ConfigSuccess -> {
+                                        val eff = cfg.rawConfig.ifBlank { cfg.uapiConfig }
+                                        if (eff.isNotBlank()) {
+                                            fetchedRaw = eff
+                                            fetchedExpiresAt = cfg.publicKeyExpiresAt
+                                            fetchSucceeded = true
+                                            if (connectGen.get() == gen && !destroyed) {
+                                                freshInfo = runCatching { rt.client.fetchAccountInfo() }.getOrNull()?.takeIf { it.maxDevices > 0 }
+                                            }
                                         }
                                     }
+                                    is dev.awg.suite.gateway.subscription.ConfigCaptchaRequired -> fetchErr = "captcha_required"
+                                    is dev.awg.suite.gateway.subscription.ConfigFailure -> if (fetchedRaw.isBlank()) {
+                                        fetchErr = if (!TunnelRecoveryLogic.isConfigFailureRetryable(cfg.kind, cfg.message)) cfg.kind.name.lowercase(Locale.ROOT)
+                                        else cfg.message.ifEmpty { cfg.kind.name }
+                                    }
+                                    dev.awg.suite.gateway.subscription.ConfigNotNeeded -> if (fetchedRaw.isBlank()) fetchErr = "config_not_needed"
+                                    null -> if (fetchedRaw.isBlank()) fetchErr = "gateway_fetch_failed"
                                 }
-                                is dev.awg.suite.gateway.subscription.ConfigCaptchaRequired -> fetchErr = "captcha_required"
-                                is dev.awg.suite.gateway.subscription.ConfigFailure -> if (fetchedRaw.isBlank()) fetchErr = cfg.message.ifEmpty { cfg.kind.name }
-                                dev.awg.suite.gateway.subscription.ConfigNotNeeded -> if (fetchedRaw.isBlank()) fetchErr = "config_not_needed"
-                                null -> Unit
+                            } else {
+                                fetchErr = "gateway_no_servers"
                             }
                         }
                     }
@@ -620,7 +869,7 @@ class AwgVpnService : VpnService() {
                         if (connectGen.get() != gen || destroyed) return@synchronized false
                         if (fetchSucceeded && uapiFetched != null) {
                             runCatching { gwStore.putSecret(GatewaySecretKind.CACHED_CONFIG, fetchedRaw.toByteArray(Charsets.UTF_8)) }
-                            uiStore.setActiveCountryCode(targetCode)
+                            uiStore.setActiveCountryCode(resolvedTarget)
                             if (fetchedProto.isNotEmpty()) uiStore.setActiveProtocol(fetchedProto)
                             val infoToSave = freshInfo ?: uiStore.loadAccountInfo()
                             if (infoToSave != null) {
@@ -634,7 +883,7 @@ class AwgVpnService : VpnService() {
                         }
                         if (uapiFetched == null) failTunnelStart(fetchErr.ifBlank { "no_active_config" }) else runCatching {
                             startTunnelSession(
-                                uapiFetched, splitMode, tlsBundle, disableIpv6, compactCache, targetCode, allowDefaultTestUapi = false,
+                                uapiFetched, splitMode, tlsBundle, disableIpv6, compactCache, resolvedTarget, allowDefaultTestUapi = false,
                                 tunnelDns = ifaceFetched.dns, iface = ifaceFetched, expectedGen = gen,
                             )
                         }.getOrElse { failTunnelStart("tunnel_start_exception") }
@@ -818,11 +1067,14 @@ class AwgVpnService : VpnService() {
         state: VpnConnectionState,
         errorReason: String = "",
         enterKillSwitch: Boolean = false,
+        keepNetworkMonitor: Boolean = false,
     ) {
         if (bumpGen) connectGen.incrementAndGet()
         stopStatsTicker()
         connectingStartedMs = 0L
         lastRebindMs = 0L
+        recoveryState = RecoveryState()
+        connectedSinceEpochMs = 0L
         if (stopNative && nativeTunnelActive) { AwgCoreBridge.nativeTunnelStop(); nativeTunnelActive = false }
         if (enterKillSwitch && !destroyed && ProtectionStore.load(this).killSwitch) {
             killSwitchTunnel = false
@@ -834,7 +1086,7 @@ class AwgVpnService : VpnService() {
                 runCatching { tunFd?.close() }
                 tunFd = null
                 killSwitchTunnel = false
-                unregisterPhysicalNetworkCallback()
+                if (!keepNetworkMonitor) unregisterPhysicalNetworkCallback()
                 ensureNativeFilterAndPolicyInitialized(tunnelActive = false)
             }
             return
@@ -842,7 +1094,7 @@ class AwgVpnService : VpnService() {
         killSwitchTunnel = false
         runCatching { tunFd?.close() }
         tunFd = null
-        unregisterPhysicalNetworkCallback()
+        if (!keepNetworkMonitor) unregisterPhysicalNetworkCallback()
         ResolverRuntime.stop()
         runCatching { SubCtrlHandler.sharedGeoBinder(this).unbind() }
         VpnUiState.setState(state, errorReason = errorReason)
@@ -852,10 +1104,23 @@ class AwgVpnService : VpnService() {
 
     private fun failTunnelStart(reason: String): Boolean {
         Log.w(TAG, "tunnel_start_failed reason=$reason")
+        val retryable = isDesiredConnected() && !destroyed && TunnelRecoveryLogic.isAutoRetryableError(reason)
+        if (!retryable) {
+            setDesiredConnected(false)
+            waitingForNetwork = false
+            cancelAutoReconnect()
+        }
         teardownTunnelLocked(
-            stopNative = false, bumpGen = false, state = VpnConnectionState.ERROR,
-            errorReason = reason, enterKillSwitch = true,
+            stopNative = false, bumpGen = false,
+            state = if (retryable) VpnConnectionState.RECONNECTING else VpnConnectionState.ERROR,
+            errorReason = reason, enterKillSwitch = true, keepNetworkMonitor = retryable,
         )
+        if (retryable) {
+            registerPhysicalNetworkCallback()
+            val nh = synchronized(netLock) { currentPhysicalNetHandle }
+            waitingForNetwork = (nh == 0L)
+            if (nh != 0L) scheduleAutoReconnect() else statsHandler.post { if (!destroyed && waitingForNetwork && isDesiredConnected()) updateNotification("Waiting for network...") }
+        }
         return false
     }
 
@@ -881,6 +1146,7 @@ class AwgVpnService : VpnService() {
         tunnelDns: String = "",
         iface: IfaceParams = IfaceParams(),
         expectedGen: Int = -1,
+        preserveRecovery: Boolean = false,
     ): Boolean = synchronized(tunnelLock) {
         if (expectedGen != -1 && connectGen.get() != expectedGen) return@synchronized false
         val uapi = if (uapiRaw.isNotEmpty()) uapiRaw else if (allowDefaultTestUapi) buildDefaultTestUapi() else return@synchronized failTunnelStart("no_active_config")
@@ -974,10 +1240,13 @@ class AwgVpnService : VpnService() {
         }
         tunFd = pfd
         killSwitchTunnel = false
+        waitingForNetwork = false
+        recoveryState = TunnelRecoveryLogic.onTunnelSessionStarted(recoveryState, preserveRecovery)
         runCatching { previousTun?.close() }
         nativeTunnelActive = true
         ResolverRuntime.setTunnelActive(true, netHandle)
-        startStatsTicker(if (expectedGen != -1) expectedGen else connectGen.get())
+        val sid = statsSessionId.incrementAndGet()
+        startStatsTicker(if (expectedGen != -1) expectedGen else connectGen.get(), sid)
         Log.i(TAG, "tunnel_start rc=$trc net_handle=$netHandle mode=$splitMode")
         return@synchronized true
         } finally {
@@ -986,6 +1255,9 @@ class AwgVpnService : VpnService() {
     }
 
     private fun stopTunnelSession(startId: Int): Int {
+        setDesiredConnected(false)
+        waitingForNetwork = false
+        cancelAutoReconnect()
         var killActive = false
         synchronized(tunnelLock) {
             teardownTunnelLocked(
@@ -1004,6 +1276,9 @@ class AwgVpnService : VpnService() {
 
     override fun onRevoke() {
         Log.w(TAG, "vpn_revoked_by_system")
+        setDesiredConnected(false)
+        waitingForNetwork = false
+        cancelAutoReconnect()
         synchronized(tunnelLock) {
             teardownTunnelLocked(stopNative = true, bumpGen = true, state = VpnConnectionState.DISCONNECTED)
         }
@@ -1242,6 +1517,7 @@ class AwgVpnService : VpnService() {
     private fun handleSubOp(intent: Intent, startId: Int): Int {
         val rr = getResultReceiverExtra(intent)
         val cmd = intent.getStringExtra("sub_cmd").orEmpty()
+        if (cmd == "sub-switch") { cancelAutoReconnect(); waitingForNetwork = false }
         val params = SubCtrlHandler.paramsFromIntent(intent)
         val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "ru-bypass"
         val tlsBundle = intent.getStringExtra(EXTRA_TLS_BUNDLE) ?: ""
@@ -1263,6 +1539,11 @@ class AwgVpnService : VpnService() {
                         val savedIds = runCatching { ProfileImporter(FilesDirIpc.fromFilesDir(filesDir)).listSavedIds().toSet() }.getOrDefault(emptySet())
                         val activeCc = uiStore.activeCountryCode().orEmpty()
                         val activeIsSaved = activeCc.isNotEmpty() && activeCc in savedIds
+                        if (!activeIsSaved) {
+                            setDesiredConnected(false)
+                            waitingForNetwork = false
+                            cancelAutoReconnect()
+                        }
                         if (apiKey.isNotBlank() && gwConfig != null && activeCc.isNotEmpty() && !activeIsSaved) {
                             runCatching {
                                 val canReg = synchronized(tunnelLock) {
@@ -1404,6 +1685,9 @@ class AwgVpnService : VpnService() {
                                             )
                                         }.getOrElse { failTunnelStart("tunnel_start_exception") }
                                         if (started) {
+                                            cancelAutoReconnect()
+                                            waitingForNetwork = false
+                                            setDesiredConnected(true)
                                             runCatching { gwStore.putSecret(GatewaySecretKind.CACHED_CONFIG, rawConfig.toByteArray(Charsets.UTF_8)) }
                                         }
                                         started
@@ -1415,6 +1699,11 @@ class AwgVpnService : VpnService() {
                                         val reqCc = params.country.trim()
                                         val shouldStop = curCc !in savedIds && (reqCc.isEmpty() || curCc.equals(reqCc, ignoreCase = true))
                                         synchronized(tunnelLock) {
+                                            if (shouldStop) {
+                                                setDesiredConnected(false)
+                                                waitingForNetwork = false
+                                                cancelAutoReconnect()
+                                            }
                                             if (shouldStop && (nativeTunnelActive || tunFd != null || VpnUiState.snapshot().state == VpnConnectionState.CONNECTING)) {
                                                 teardownTunnelLocked(
                                                     stopNative = true, bumpGen = true, state = VpnConnectionState.DISCONNECTED, enterKillSwitch = true,
@@ -1467,6 +1756,7 @@ class AwgVpnService : VpnService() {
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
 
     override fun onDestroy() {
+        cancelAutoReconnect()
         synchronized(tunnelLock) {
             destroyed = true
             val snap = VpnUiState.snapshot()

@@ -70,7 +70,7 @@ android {
         minSdk = awgMinSdk
         targetSdk = 35
         versionCode = appVersionCode
-        versionName = "0.2.4$awgVersionSuffix"
+        versionName = "0.3.0$awgVersionSuffix"
         ndk {
             abiFilters += awgAbis
         }
