@@ -18,13 +18,13 @@ Android разрешает одновременно работать тольк�
 AWG Suite совмещает VPN и блокировщик рекламы в одном лёгком тёмном ([AMOLED](https://en.wikipedia.org/wiki/AMOLED)) Android-приложении **без рекламы, аналитики и слежки Google Play Services**:
 
 - **Работает с [Amnezia Premium](https://amnezia.org/en/premium) и собственными серверами ([Self-Hosted](https://en.wikipedia.org/wiki/Self-hosting_(web_services))):**
-  - Подключение по протоколу [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) (обфусцированная версия [WireGuard](https://www.wireguard.com/), устойчивая к блокировке трафика).
+  - Подключение по [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) 1.0-3.1, транспортам Phase 2 (VLESS + Reality, Shadowsocks AEAD, Trojan TLS) и 2-hop Double VPN (`hop1` + `hop2`).
   - Более 50 стран с поиском, списком избранного и проверкой задержки (`мс`).
   - Управление ключом подписки и слотами устройств или развёртывание и управление пирами на собственном [VPS](https://en.wikipedia.org/wiki/Virtual_private_server) по [SSH](https://en.wikipedia.org/wiki/Secure_Shell).
-  - Импорт ключей и конфигураций встроенным сканером [QR-кодов](https://en.wikipedia.org/wiki/QR_code) через камеру (включая светлые QR-коды на тёмных экранах мониторов) или из галереи.
+  - Импорт ключей, `vless://` / `ss://` / `trojan://` / Xray JSON и HTTPS-подписок встроенным сканером [QR-кодов](https://en.wikipedia.org/wiki/QR_code) или из галереи.
 - **Встроенная блокировка рекламы и трекеров (второе приложение не нужно):**
   - На базе [AdGuard DnsLibs](https://github.com/AdguardTeam/DnsLibs) (тот же open-source DNS-фильтр, что использует AdGuard) и [Unbound](https://nlnetlabs.nl/projects/unbound/about/) ([DNS](https://en.wikipedia.org/wiki/Domain_Name_System)-резолвер с поддержкой [DNSSEC](https://en.wikipedia.org/wiki/Domain_Name_System_Security_Extensions) и шифрованного [DNS-over-TLS](https://en.wikipedia.org/wiki/DNS_over_TLS)).
-  - Включает **Kill Switch** (блокирует трафик при обрыве VPN) и живой журнал DNS-запросов, который хранится **только в ОЗУ** (никогда не пишется на диск).
+  - Включает **Kill Switch** (с безопасной паузой по TTL), L4-файрвол по приложениям для Wi-Fi/сотовой сети, опциональную локальную HTTPS/косметическую фильтрацию (уникальный CA устройства `0600`, банки и pinned-приложения всегда в обходе) и журнал DNS-запросов **только в ОЗУ**.
 - **Умная маршрутизация (Split Tunneling):**
   - Выбирайте, какие приложения, сайты (домены) или IP-адреса идут через VPN, а какие подключаются напрямую.
   - Необязательная **автомаршрутизация** автоматически оставляет локальные банковские и торговые приложения и домены работающими напрямую, не затирая ручные правила.

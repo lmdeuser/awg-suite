@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "android_app_version": "0.3.0",
-  "version_code": 7,
+  "android_app_version": "0.4.0",
+  "version_code": 8,
   "policy_contract_version": 1,
   "references": {
     "networkmanager_amneziawg": {

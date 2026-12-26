@@ -18,13 +18,13 @@ Android only allows **one** VPN app to run at a time (an [Android VpnService](ht
 AWG Suite combines both inside a single lightweight dark ([AMOLED](https://en.wikipedia.org/wiki/AMOLED)) Android app with **no ads, no analytics, and no Google Play Services tracking**:
 
 - **Works with [Amnezia Premium](https://amnezia.org/en/premium) and your own servers ([Self-Hosted](https://en.wikipedia.org/wiki/Self-hosting_(web_services))):**
-  - Connects using the [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) protocol (an obfuscated version of [WireGuard](https://www.wireguard.com/) designed to resist traffic blocking).
+  - Connects using [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) 1.0-3.1, plus Phase 2 transports (VLESS + Reality, Shadowsocks AEAD, Trojan TLS) and 2-hop chained Double VPN (`hop1` + `hop2`).
   - Browse 50+ countries with search, favorites, and live latency checks (`ms`).
   - Manage your subscription key and device slots, or deploy and manage peers on your own [VPS](https://en.wikipedia.org/wiki/Virtual_private_server) over [SSH](https://en.wikipedia.org/wiki/Secure_Shell).
-  - Import keys and configs with the built-in camera [QR code](https://en.wikipedia.org/wiki/QR_code) scanner (including light QR codes on dark desktop screens) or from your photo gallery.
+  - Import keys, `vless://` / `ss://` / `trojan://` / Xray JSON, and HTTPS subscriptions with the built-in camera [QR code](https://en.wikipedia.org/wiki/QR_code) scanner or photo gallery.
 - **Built-in Ad & Tracker Blocking (no second app needed):**
   - Powered by [AdGuard DnsLibs](https://github.com/AdguardTeam/DnsLibs) (the same open-source DNS filtering engine used by AdGuard) and [Unbound](https://nlnetlabs.nl/projects/unbound/about/) (a validating [DNS](https://en.wikipedia.org/wiki/Domain_Name_System) resolver supporting [DNSSEC](https://en.wikipedia.org/wiki/Domain_Name_System_Security_Extensions) and encrypted [DNS-over-TLS](https://en.wikipedia.org/wiki/DNS_over_TLS)).
-  - Includes a **Kill Switch** (blocks traffic if the VPN drops) and a live DNS query log stored **only in RAM** (never written to disk).
+  - Includes a **Kill Switch** (with lockdown-safe pause TTL), L4 per-app Wi-Fi/cellular firewall, optional **opt-in** local HTTPS/cosmetic filtering (per-device `0600` CA, banking/pinned apps always bypassed), and a live DNS query log stored **only in RAM**.
 - **Smart Routing (Split Tunneling):**
   - Choose which apps, websites (domains), or IP addresses go through the VPN and which connect directly.
   - Optional **Auto-routing** automatically keeps local banking/shopping apps and domains working directly without overwriting your manual rules.
