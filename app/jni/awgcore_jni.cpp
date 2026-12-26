@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cerrno>
 #include <charconv>
+#include <cstdlib>
 #include <cstring>
 #include <jni.h>
 #include <limits>
@@ -14,6 +15,7 @@
 #include <string_view>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -23,6 +25,8 @@
 #endif
 #include "awg/iface.hpp"
 #include "awg/codec.hpp"
+#include "awg/double_vpn.hpp"
+#include "awg/phase2_codec.hpp"
 #include "awg/qr_decoder.hpp"
 #include "awg/send_payload.hpp"
 #include "awg/uapi.hpp"
@@ -32,10 +36,18 @@
 #include "awgcore/ports/i_protect_fd.hpp"
 #include "awgcore/ports/i_rng.hpp"
 #include "awgcore/ports/i_ssh_transport.hpp"
+#include "ctrl/explain.hpp"
+#include "feed/adblock_probe.hpp"
 #include "feed/feed.hpp"
+#include "feed/ru_feed.hpp"
 #include "filter/filter.hpp"
+#include "filter/https_ca.hpp"
+#include "filter/https_policy.hpp"
+#include "filter/https_proxy.hpp"
 #include "horizon/horizon.hpp"
 #include "net/latency_probe.hpp"
+#include "net/tether.hpp"
+#include "policy/kill_switch.hpp"
 #include "service/runtime_bridge.hpp"
 #include "service/selfhosted_json.hpp"
 #include "tunnel_runtime.hpp"
@@ -74,6 +86,56 @@ pthread_mutex_t g_prot_mu = PTHREAD_MUTEX_INITIALIZER;
 JavaVM* g_jvm = nullptr;
 jobject g_protector = nullptr;
 jmethodID g_protect_mid = nullptr;
+jmethodID g_resolve_uid_mid = nullptr;
+
+std::int32_t jni_resolve_connection_owner_uid(
+    std::uint8_t proto,
+    std::uint32_t src_ip,
+    std::uint16_t src_port,
+    std::uint32_t dst_ip,
+    std::uint16_t dst_port) noexcept {
+    pthread_mutex_lock(&g_prot_mu);
+    JavaVM* vm = g_jvm;
+    const bool has = (g_protector != nullptr && g_resolve_uid_mid != nullptr);
+    pthread_mutex_unlock(&g_prot_mu);
+    if (!has || !vm) {
+        return -1;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint grc = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (grc == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
+            return -1;
+        }
+        attached = true;
+    } else if (grc != JNI_OK || !env) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_prot_mu);
+    jobject loc = (g_protector && g_resolve_uid_mid) ? env->NewLocalRef(g_protector) : nullptr;
+    jmethodID mid = g_resolve_uid_mid;
+    pthread_mutex_unlock(&g_prot_mu);
+    jint uid = -1;
+    if (loc) {
+        uid = env->CallIntMethod(
+            loc, mid,
+            static_cast<jint>(proto),
+            static_cast<jint>(src_ip),
+            static_cast<jint>(src_port),
+            static_cast<jint>(dst_ip),
+            static_cast<jint>(dst_port));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            uid = -1;
+        }
+        env->DeleteLocalRef(loc);
+    }
+    if (attached) {
+        vm->DetachCurrentThread();
+    }
+    return static_cast<std::int32_t>(uid);
+}
 
 std::uint64_t to_net_handle(jlong h) noexcept { return h != 0 ? static_cast<std::uint64_t>(h) : 0ULL; }
 std::string to_std_str(JNIEnv* env, jstring s) noexcept {
@@ -419,6 +481,138 @@ std::string resolve_uapi_endpoints(const std::string& uapi, awgcore::ports::IPro
 #endif
 }
 std::atomic<bool> g_horizon_trusted{false};
+std::mutex g_horizon_mu;
+awgcore::horizon::HorizonEvaluation g_horizon_eval{
+    false, false, {}, {}, {}, {"lan"}, {}, "not evaluated", {}
+};
+awgcore::horizon::HomeDotRecheck g_home_dot_recheck{g_posix_clock};
+bool g_horizon_dot_fallback{false};
+std::mutex g_pause_mu;
+awgcore::policy::PauseLease g_pause_lease{g_posix_clock};
+
+struct ParsedHorizonBundle {
+    std::vector<awgcore::horizon::HorizonProfile> profiles;
+    std::vector<std::string> malformed_zones;
+    bool has_malformed{false};
+};
+
+ParsedHorizonBundle parse_horizon_bundle(std::string_view bundle) {
+    ParsedHorizonBundle out;
+    std::string cur_name = "home";
+    std::string cur_body;
+    auto extract_zone_hint = [](std::string_view body) -> std::string {
+        auto is_valid_dns_zone = [](std::string_view z) noexcept -> bool {
+            if (z.empty() || z.size() > 253U) return false;
+            std::size_t pos = 0;
+            while (pos < z.size()) {
+                const std::size_t dot = z.find('.', pos);
+                const std::size_t end = (dot == std::string_view::npos) ? z.size() : dot;
+                const std::size_t len = end - pos;
+                if (len == 0U || len > 63U || z[pos] == '-' || z[end - 1U] == '-') return false;
+                for (std::size_t i = pos; i < end; ++i) {
+                    const char c = z[i];
+                    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+                }
+                if (dot == std::string_view::npos) break;
+                pos = dot + 1U;
+                if (pos == z.size()) return false;
+            }
+            return true;
+        };
+        std::size_t p = 0;
+        while (p < body.size()) {
+            const std::size_t nl = body.find('\n', p);
+            std::string_view ln = (nl == std::string_view::npos) ? body.substr(p) : body.substr(p, nl - p);
+            p = (nl == std::string_view::npos) ? body.size() : nl + 1;
+            const std::size_t eq = ln.find('=');
+            if (eq == std::string_view::npos) continue;
+            std::string_view k = ln.substr(0, eq);
+            while (!k.empty() && (k.front() == ' ' || k.front() == '\t')) k.remove_prefix(1);
+            while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.remove_suffix(1);
+            if (k == "local_zone") {
+                std::string_view v = ln.substr(eq + 1);
+                while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+                while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r')) v.remove_suffix(1);
+                if (v.size() >= 2U && ((v.front() == '"' && v.back() == '"') || (v.front() == '\'' && v.back() == '\''))) {
+                    v = v.substr(1U, v.size() - 2U);
+                }
+                while (!v.empty() && v.back() == '.') v.remove_suffix(1);
+                std::string lower;
+                lower.reserve(v.size());
+                for (unsigned char c : v) {
+                    lower.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c));
+                }
+                if (is_valid_dns_zone(lower)) return lower;
+                return "lan";
+            }
+        }
+        return "lan";
+    };
+    auto flush = [&]() {
+        if (cur_body.empty()) return;
+        const auto parsed = awgcore::horizon::parse_horizon_conf(cur_body, cur_name);
+        if (parsed.ok) {
+            out.profiles.push_back(parsed.profile);
+        } else {
+            out.has_malformed = true;
+            out.malformed_zones.push_back(extract_zone_hint(cur_body));
+        }
+        cur_body.clear();
+    };
+    std::size_t pos = 0;
+    while (pos < bundle.size()) {
+        const std::size_t nl = bundle.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos)
+            ? bundle.substr(pos) : bundle.substr(pos, nl - pos);
+        pos = (nl == std::string_view::npos) ? bundle.size() : nl + 1;
+        if (line.starts_with("===HORIZON:") && line.ends_with("===")) {
+            flush();
+            cur_name = std::string(line.substr(11, line.size() - 14));
+            if (cur_name.empty()) cur_name = "home";
+            continue;
+        }
+        cur_body.append(line);
+        cur_body.push_back('\n');
+    }
+    flush();
+    return out;
+}
+
+std::vector<awgcore::horizon::UplinkSnapshot> parse_uplinks_text(std::string_view text) {
+    std::vector<awgcore::horizon::UplinkSnapshot> out;
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos)
+            ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = (nl == std::string_view::npos) ? text.size() : nl + 1;
+        if (line.empty()) continue;
+        std::vector<std::string_view> parts;
+        std::size_t p = 0;
+        while (p <= line.size()) {
+            const std::size_t bar = line.find('|', p);
+            parts.push_back((bar == std::string_view::npos) ? line.substr(p) : line.substr(p, bar - p));
+            if (bar == std::string_view::npos) break;
+            p = bar + 1;
+        }
+        if (parts.size() < 5U) continue;
+        awgcore::horizon::UplinkSnapshot up;
+        up.interface = std::string(parts[0]);
+        up.is_primary_default = (parts[1] == "1" || parts[1] == "true");
+        up.gateway_v4 = std::string(parts[2]);
+        up.gateway_v6 = std::string(parts[3]);
+        std::size_t ip_pos = 0;
+        while (ip_pos < parts[4].size()) {
+            const std::size_t c = parts[4].find(',', ip_pos);
+            const std::string_view tok = (c == std::string_view::npos)
+                ? parts[4].substr(ip_pos) : parts[4].substr(ip_pos, c - ip_pos);
+            ip_pos = (c == std::string_view::npos) ? parts[4].size() : c + 1;
+            if (!tok.empty()) up.local_ips.emplace_back(tok);
+        }
+        out.push_back(std::move(up));
+    }
+    return out;
+}
 
 bool parse_json_str_at(std::string_view sv, std::size_t& pos, std::string& out) noexcept {
     while (pos < sv.size() && (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' || sv[pos] == '\n')) ++pos;
@@ -584,6 +778,15 @@ std::string build_ub_cfg(const TlsPinningResult& pin, bool disable_v6, std::stri
     ForwardPlan plan;
     plan.root_dot_upstreams = {"1.1.1.1@853#cloudflare-dns.com", "9.9.9.9@853#dns.quad9.net"};
     plan.disable_ipv6 = disable_v6; plan.emit_aaaa_block = false; plan.tls_cert_bundle = pin.resolved_cert_bundle_path;
+    {
+        std::lock_guard<std::mutex> lk(g_horizon_mu);
+        plan.horizon_trusted = g_horizon_eval.trusted;
+        plan.horizon_local_zone = g_horizon_eval.local_zone;
+        plan.horizon_local_dns_servers = g_horizon_eval.local_dns_servers;
+        plan.horizon_sealed_zones = g_horizon_eval.sealed_zones;
+        plan.horizon_root_fallback_gateway = g_horizon_eval.root_fallback_gateway;
+        plan.dot_reachable = !g_horizon_dot_fallback;
+    }
     std::string cfg = render_forward_config(plan);
     const std::string pin_opts = render_tls_pinning_server_options(pin);
     if (pin.resolved_cert_bundle_path.empty() && !pin_opts.empty())
@@ -672,6 +875,18 @@ std::string build_tunnel_ub_cfg(const TlsPinningResult& pin, bool disable_v6, st
     std::string cfg = "server:\n";
     if (disable_v6) cfg += "    do-ip6: no\n";
     cfg += "    local-zone: \"use-application-dns.net.\" always_nxdomain\n";
+    cfg += "    local-zone: \"lan.\" always_nxdomain\n";
+    {
+        std::lock_guard<std::mutex> lk(g_horizon_mu);
+        if (!g_horizon_eval.local_zone.empty() && g_horizon_eval.local_zone != "lan") {
+            cfg += "    local-zone: \"" + g_horizon_eval.local_zone + ".\" always_nxdomain\n";
+        }
+        for (const auto& z : g_horizon_eval.sealed_zones) {
+            if (!z.empty() && z != "lan" && z != g_horizon_eval.local_zone) {
+                cfg += "    local-zone: \"" + z + ".\" always_nxdomain\n";
+            }
+        }
+    }
     if (use_tls) cfg += render_tls_pinning_server_options(pin);
     cfg += "forward-zone:\n    name: \".\"\n    forward-first: no\n";
     if (use_tls) cfg += "    forward-tls-upstream: yes\n";
@@ -919,12 +1134,27 @@ JNIEXPORT void JNICALL AWG_JNI(nativeSetProtectCallback)(JNIEnv* env, jclass, jo
     pthread_mutex_lock(&g_prot_mu);
     if (!g_jvm && env) env->GetJavaVM(&g_jvm);
     if (g_protector && env) env->DeleteGlobalRef(g_protector);
-    g_protector = nullptr; g_protect_mid = nullptr;
+    g_protector = nullptr;
+    g_protect_mid = nullptr;
+    g_resolve_uid_mid = nullptr;
     if (protector && env) {
         jclass cls = env->GetObjectClass(protector);
         jmethodID mid = cls ? env->GetMethodID(cls, "protect", "(I)Z") : nullptr;
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            mid = nullptr;
+        }
+        jmethodID uid_mid = cls ? env->GetMethodID(cls, "resolveConnectionOwnerUid", "(IIIII)I") : nullptr;
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            uid_mid = nullptr;
+        }
         if (cls) env->DeleteLocalRef(cls);
-        if (mid) { g_protector = env->NewGlobalRef(protector); g_protect_mid = mid; }
+        if (mid) {
+            g_protector = env->NewGlobalRef(protector);
+            g_protect_mid = mid;
+            g_resolve_uid_mid = uid_mid;
+        }
     }
     pthread_mutex_unlock(&g_prot_mu);
 }
@@ -1579,12 +1809,114 @@ JNIEXPORT jint JNICALL AWG_JNI(nativeTunnelStart)(
         r.trusted_horizon = g_horizon_trusted.load(std::memory_order_acquire);
         g_policy_decider->update_rules(std::move(r));
     }
-    return static_cast<jint>(awgcore::jni_rt::start_tunnel(
-        cfg, std::move(prot), std::move(mk_res), std::move(post_res), g_policy_decider));
+    auto uid_resolver = [decider = g_policy_decider](
+                            std::uint8_t proto,
+                            std::uint32_t src_ip,
+                            std::uint16_t src_port,
+                            std::uint32_t dst_ip,
+                            std::uint16_t dst_port) noexcept -> std::int32_t {
+        if (!decider || !decider->has_app_rules()) {
+            return -1;
+        }
+        return jni_resolve_connection_owner_uid(proto, src_ip, src_port, dst_ip, dst_port);
+    };
+    const int rc = awgcore::jni_rt::start_tunnel(
+        cfg, std::move(prot), std::move(mk_res), std::move(post_res),
+        g_policy_decider, std::move(uid_resolver));
+#ifdef AWG_HAS_RESOLVER
+    if (rc == 0 && s) {
+        std::lock_guard<std::mutex> lk(s->mu);
+        if (!s->shutting_down && s->loop) {
+            (void)s->loop->post([s]() {
+                UnboundEventContext* ctx = nullptr;
+                { std::lock_guard<std::mutex> lk2(s->mu); if (!s->shutting_down) ctx = s->ctx.get(); }
+                if (ctx) (void)ctx->flush_infra_all();
+            });
+        }
+    }
+#endif
+    return static_cast<jint>(rc);
+}
+
+JNIEXPORT jint JNICALL AWG_JNI(nativeTunnelStartStandby)(
+    JNIEnv* env, jclass, jint tunFd, jlong netHandle) {
+    { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
+    const std::uint64_t nh = netHandle != 0 ? to_net_handle(netHandle) : g_current_net_handle.load(std::memory_order_acquire);
+    if (nh != 0ULL) g_current_net_handle.store(nh, std::memory_order_release);
+    awgcore::jni_rt::TunnelConfig cfg{};
+    cfg.tun_fd = static_cast<int>(tunFd);
+    cfg.net_handle = nh;
+    cfg.split_mode = "direct";
+    cfg.direct_standby = true;
+    cfg.mtu = 1280U;
+    cfg.tun_ipv4_host = 0x0AFF0002U;
+    cfg.dns_ipv4_host = 0x0AFF0001U;
+    auto prot = std::make_unique<JniProtectFd>(nh, nh == 0ULL, true);
+    awgcore::jni_rt::MakeResolverFn mk_res;
+    awgcore::jni_rt::PostFn post_res;
+#ifdef AWG_HAS_RESOLVER
+    std::shared_ptr<ResolverSession> s;
+    { std::lock_guard<std::mutex> lk(g_state_mu); s = g_session; }
+    if (s) {
+        std::weak_ptr<ResolverSession> ws = s;
+        post_res = [ws](std::function<void()> fn) {
+            auto sp = ws.lock();
+            if (!sp) return false;
+            std::lock_guard<std::mutex> lk(sp->mu);
+            return !sp->shutting_down && sp->loop && sp->loop->post(std::move(fn));
+        };
+        mk_res = [ws, post_res](awgcore::jni_rt::PostFn post_to_tun) -> std::unique_ptr<awgcore::ports::IAsyncResolver> {
+            auto sp = ws.lock();
+            if (!sp) return nullptr;
+            AsyncDnsFront* direct_front = nullptr;
+            { std::lock_guard<std::mutex> lk(sp->mu); if (!sp->shutting_down && !sp->loop_exited) direct_front = sp->front.get(); }
+            if (!direct_front) return nullptr;
+            auto cross = std::make_unique<CrossLoopAsyncResolver>(*direct_front, post_res, std::move(post_to_tun));
+            auto filtered = std::make_unique<awgcore::service::FilteredAsyncResolver>(
+                *cross, g_filter_engine, g_posix_clock, g_policy_decider.get());
+            return std::make_unique<TunnelScopedResolver>(
+                sp, nullptr, std::move(cross), nullptr, nullptr, std::move(filtered));
+        };
+    }
+#endif
+    awgcore::policy::Rules r = g_policy_decider->snapshot_rules();
+    r.tunnel_active = false;
+    r.default_vpn = false;
+    r.kill_switch = false;
+    r.trusted_horizon = g_horizon_trusted.load(std::memory_order_acquire);
+    g_policy_decider->update_rules(std::move(r));
+    auto uid_resolver = [decider = g_policy_decider](
+                            std::uint8_t proto,
+                            std::uint32_t src_ip,
+                            std::uint16_t src_port,
+                            std::uint32_t dst_ip,
+                            std::uint16_t dst_port) noexcept -> std::int32_t {
+        if (!decider || !decider->has_app_rules()) {
+            return -1;
+        }
+        return jni_resolve_connection_owner_uid(proto, src_ip, src_port, dst_ip, dst_port);
+    };
+    const int rc = awgcore::jni_rt::start_tunnel(
+        cfg, std::move(prot), std::move(mk_res), std::move(post_res),
+        g_policy_decider, std::move(uid_resolver));
+    return static_cast<jint>(rc);
 }
 
 JNIEXPORT void JNICALL AWG_JNI(nativeTunnelStop)(JNIEnv*, jclass) {
     awgcore::jni_rt::stop_tunnel();
+#ifdef AWG_HAS_RESOLVER
+    std::shared_ptr<ResolverSession> s; { std::lock_guard<std::mutex> lk(g_state_mu); s = g_session; }
+    if (s) {
+        std::lock_guard<std::mutex> lk(s->mu);
+        if (!s->shutting_down && s->loop) {
+            (void)s->loop->post([s]() {
+                UnboundEventContext* ctx = nullptr;
+                { std::lock_guard<std::mutex> lk2(s->mu); if (!s->shutting_down) ctx = s->ctx.get(); }
+                if (ctx) (void)ctx->flush_infra_all();
+            });
+        }
+    }
+#endif
 }
 
 JNIEXPORT void JNICALL AWG_JNI(nativeOnNetworkChanged)(JNIEnv*, jclass, jlong netHandle) {
@@ -1653,7 +1985,7 @@ JNIEXPORT jboolean JNICALL AWG_JNI(nativeFilterConfigure)(
     JNIEnv* env, jclass, jboolean dnsFilterEnabled, jboolean adblockEnabled,
     jstring defaultRules, jstring userRules, jstring extraRules) {
     bool ok_d = false, ok_u = false, ok_e = false;
-    std::string def_r = to_utf8_str(env, defaultRules, 8U * 1024U * 1024U, &ok_d);
+    std::string def_r = to_utf8_str(env, defaultRules, 16U * 1024U * 1024U, &ok_d);
     std::string usr_r = to_utf8_str(env, userRules, 4U * 1024U * 1024U, &ok_u);
     std::string ext_r = to_utf8_str(env, extraRules, 8U * 1024U * 1024U, &ok_e);
     if (!ok_d || !ok_u || !ok_e) return JNI_FALSE;
@@ -1749,6 +2081,8 @@ JNIEXPORT jboolean JNICALL AWG_JNI(nativePolicyConfigure)(JNIEnv* env, jclass, j
             if (!has_tdns) g_tunnel_dns_upstream.clear();
             if (!has_sp) g_send_payload_json.clear();
             if (!has_tip) g_tun_ipv4_host = 0x0AFF0002u;
+            if (!has_ldns) g_dns_ipv4_host = 0x0AFF0001u;
+            if (js.find("\"mtu\":") == std::string::npos) g_tun_mtu = 1280U;
         }
         if (has_tdns) g_tunnel_dns_upstream = std::move(tdns);
         if (has_sp) g_send_payload_json = std::move(sp_raw);
@@ -1775,9 +2109,213 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativePolicyExplain)(
     return to_jstring_utf8(env, g_policy_decider->explain_json(tgt, dp, p, static_cast<std::int32_t>(uid), &g_filter_engine));
 }
 
+JNIEXPORT jboolean JNICALL AWG_JNI(nativePolicyApplyFiles)(
+    JNIEnv* env, jclass, jstring policyConf, jstring directExcConf, jstring appSplitConf,
+    jstring splitMode, jstring splitRoutes, jboolean tunnelActive,
+    jboolean horizonTrusted, jboolean horizonStandby, jstring pkgUidMap) {
+    bool ok1 = false, ok2 = false, ok3 = false, ok4 = false, ok5 = false, ok6 = false;
+    const std::string pconf = to_utf8_str(env, policyConf, 1024U * 1024U, &ok1);
+    const std::string dexc = to_utf8_str(env, directExcConf, 1024U * 1024U, &ok2);
+    const std::string aspl = to_utf8_str(env, appSplitConf, 1024U * 1024U, &ok3);
+    const std::string smode = to_utf8_str(env, splitMode, 64U, &ok4);
+    const std::string sroutes = to_utf8_str(env, splitRoutes, 1024U * 1024U, &ok5);
+    const std::string pmap = to_utf8_str(env, pkgUidMap, 1024U * 1024U, &ok6);
+    if (!ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6) {
+        return JNI_FALSE;
+    }
+    std::unordered_map<std::string, std::int32_t> uid_map;
+    std::size_t pos = 0;
+    while (pos < pmap.size()) {
+        const std::size_t nl = pmap.find('\n', pos);
+        const std::string_view line = (nl == std::string::npos)
+            ? std::string_view(pmap).substr(pos)
+            : std::string_view(pmap).substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? pmap.size() : nl + 1;
+        const std::size_t eq = line.find('=');
+        if (eq == std::string_view::npos || eq == 0) {
+            continue;
+        }
+        std::int32_t uid = -1;
+        const std::string_view val = line.substr(eq + 1);
+        const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), uid, 10);
+        if (ec == std::errc{} && ptr == val.data() + val.size() && uid >= 0) {
+            uid_map.emplace(std::string(line.substr(0, eq)), uid);
+        }
+    }
+    const bool applied = g_policy_decider->apply_policy_files(
+        pconf, dexc, aspl, smode, sroutes,
+        tunnelActive == JNI_TRUE, horizonTrusted == JNI_TRUE, horizonStandby == JNI_TRUE,
+        [&uid_map](std::string_view pkg) -> std::optional<std::int32_t> {
+            const auto it = uid_map.find(std::string(pkg));
+            return (it != uid_map.end()) ? std::optional<std::int32_t>(it->second) : std::nullopt;
+        });
+    if (applied) {
+        g_policy_configured.store(true, std::memory_order_release);
+    }
+    return applied ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeCtrlExplainJson)(
+    JNIEnv* env, jclass, jstring target, jint dstPort, jint proto, jint uid) {
+    bool ok_t = false;
+    const std::string tgt = to_utf8_str(env, target, 1024U, &ok_t);
+    if (!ok_t || tgt.empty()) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"cmd\":\"explain\",\"error\":\"invalid_target\"}");
+    }
+    const awgcore::policy::Rules rules = g_policy_decider->snapshot_rules();
+    const awgcore::policy::PolicyEngine engine(rules);
+    awgcore::horizon::HorizonEvaluation heval;
+    {
+        std::lock_guard<std::mutex> lk(g_horizon_mu);
+        heval = g_horizon_eval;
+    }
+    std::string tdns;
+    {
+        std::lock_guard<std::mutex> lk(g_tunnel_dns_mu);
+        tdns = g_tunnel_dns_upstream;
+    }
+    awgcore::ctrl::DnsExplainInput dns;
+    dns.default_mode = rules.default_vpn ? "vpn" : "direct";
+    dns.tunnel_active = rules.tunnel_active;
+    dns.ru_tld_bypass_active = rules.ru_tld_bypass;
+    dns.horizon_trusted = rules.trusted_horizon || heval.trusted;
+    dns.horizon_standby_home_gateway = heval.standby_home_gateway;
+    dns.horizon_local_zone = heval.local_zone;
+    dns.horizon_local_dns = heval.local_dns_servers;
+    dns.horizon_sealed_zones = heval.sealed_zones;
+    dns.root_dot_upstreams = {"1.1.1.1@853#cloudflare-dns.com", "9.9.9.9@853#dns.quad9.net"};
+    if (!tdns.empty()) {
+        std::size_t p = 0;
+        while (p < tdns.size()) {
+            const std::size_t c = tdns.find(',', p);
+            std::string_view tok = (c == std::string_view::npos) ? std::string_view(tdns).substr(p) : std::string_view(tdns).substr(p, c - p);
+            p = (c == std::string_view::npos) ? tdns.size() : c + 1U;
+            while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
+            while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
+            if (!tok.empty()) dns.tunnel_dns.emplace_back(tok);
+        }
+    }
+    for (const auto& dr : rules.domains) {
+        if (dr.direction == awgcore::ports::Direction::Vpn) {
+            dns.vpn_domains.push_back(dr.suffix);
+        } else if (dr.direction == awgcore::ports::Direction::Direct) {
+            dns.direct_domains.push_back(dr.suffix);
+        }
+    }
+    const awgcore::ports::Proto p = (proto == 17) ? awgcore::ports::Proto::Udp
+                                  : ((proto == 1) ? awgcore::ports::Proto::Icmp : awgcore::ports::Proto::Tcp);
+    const std::uint16_t dp = (dstPort > 0 && dstPort <= 65535) ? static_cast<std::uint16_t>(dstPort) : 443U;
+    auto exp = awgcore::ctrl::evaluate_policy_decision(
+        tgt, engine, dns, dp, p, static_cast<std::int32_t>(uid));
+    if (exp.is_ip) {
+        in_addr a4{};
+        if (::inet_pton(AF_INET, tgt.c_str(), &a4) == 1) {
+            const auto live_dec = g_policy_decider->decide(
+                {ntohl(a4.s_addr), dp, p, static_cast<std::int32_t>(uid)});
+            if (live_dec.dir == awgcore::ports::Direction::Block ||
+                std::string_view(live_dec.rule).starts_with("app_firewall_") ||
+                std::string_view(live_dec.rule) == "pause_passthrough") {
+                exp.direction = (live_dec.dir == awgcore::ports::Direction::Block) ? "block"
+                              : ((live_dec.dir == awgcore::ports::Direction::Vpn) ? "vpn" : "direct");
+                exp.matched_rule = live_dec.rule;
+            }
+        }
+    } else {
+        const auto live_dec = g_policy_decider->decide({0xCB007101U, dp, p, static_cast<std::int32_t>(uid)});
+        const std::string_view lrule(live_dec.rule);
+        if (lrule.starts_with("app_firewall_") || lrule == "kill_switch_block" || lrule == "pause_passthrough") {
+            exp.direction = (live_dec.dir == awgcore::ports::Direction::Block) ? "block"
+                          : ((live_dec.dir == awgcore::ports::Direction::Vpn) ? "vpn" : "direct");
+            exp.matched_rule = live_dec.rule;
+        }
+    }
+    return to_jstring_utf8(env, awgcore::ctrl::render_explain_json(exp));
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeCtrlAuditJson)(
+    JNIEnv* env, jclass, jboolean resolverOk, jboolean rootKeyWritable) {
+    const awgcore::policy::Rules rules = g_policy_decider->snapshot_rules();
+    bool disable_v6 = true;
+#ifdef AWG_HAS_RESOLVER
+    {
+        std::lock_guard<std::mutex> lk(g_state_mu);
+        if (g_session) disable_v6 = g_session->disable_ipv6;
+    }
+#endif
+    awgcore::ctrl::AuditSnapshot snap;
+    snap.tunnel_active = rules.tunnel_active || awgcore::jni_rt::is_tunnel_active();
+    snap.kill_switch = rules.kill_switch;
+    snap.ru_bypass_enabled = rules.ru_tld_bypass || !rules.direct_intervals.empty();
+    snap.ru_intervals_count = rules.direct_intervals.size();
+    snap.block_client_doh = g_policy_decider->block_client_doh();
+    snap.doh_endpoints_count = g_policy_decider->doh_endpoint_count();
+    snap.resolver_ok = (resolverOk == JNI_TRUE);
+    snap.root_key_writable = (rootKeyWritable == JNI_TRUE);
+    snap.disable_ipv6 = disable_v6;
+    snap.ipv6_blocked = disable_v6;
+    return to_jstring_utf8(env, awgcore::ctrl::render_audit_json(snap));
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeRuFeedPublishJson)(
+    JNIEnv* env, jclass, jstring rawZoneText, jstring directExceptionsText, jstring stateDir) {
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const std::string raw = to_utf8_str(env, rawZoneText, awgcore::feed::kRuFeedMaxBytes, &ok1);
+    const std::string dexc = to_utf8_str(env, directExceptionsText, 1024U * 1024U, &ok2);
+    const std::string sdir = to_utf8_str(env, stateDir, 4096U, &ok3);
+    if (!ok1 || !ok2 || !ok3 || sdir.empty()) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"invalid_input\"}");
+    }
+    const auto r = awgcore::feed::publish_ru_prefixes(raw, dexc, sdir);
+    if (r.ok && !r.packed_merged_intervals.empty()) {
+        auto ivs = awgcore::policy::parse_packed_ru_intervals(r.packed_merged_intervals);
+        if (!ivs.empty()) {
+            (void)g_policy_decider->set_ru_intervals(std::move(ivs));
+        }
+    }
+    std::string js = std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+        ",\"base_count\":" + std::to_string(r.base_count) +
+        ",\"merged_count\":" + std::to_string(r.merged_count) +
+        ",\"vpn_override_count\":" + std::to_string(r.vpn_override_count) +
+        ",\"old_sha256\":";
+    append_json_escaped(js, r.old_sha256);
+    js += ",\"new_sha256\":";
+    append_json_escaped(js, r.new_sha256);
+    js += ",\"error\":";
+    append_json_escaped(js, r.error);
+    js.push_back('}');
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeRuFeedRollbackJson)(
+    JNIEnv* env, jclass, jstring stateDir, jstring expectedSha256, jstring directExceptionsText) {
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const std::string sdir = to_utf8_str(env, stateDir, 4096U, &ok1);
+    const std::string exp = to_utf8_str(env, expectedSha256, 128U, &ok2);
+    const std::string dexc = to_utf8_str(env, directExceptionsText, 1024U * 1024U, &ok3);
+    if (!ok1 || !ok2 || !ok3 || sdir.empty()) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"invalid_input\"}");
+    }
+    const auto r = awgcore::feed::rollback_ru_table(sdir, exp, dexc);
+    if (r.ok && !r.packed_intervals.empty()) {
+        auto ivs = awgcore::policy::parse_packed_ru_intervals(r.packed_intervals);
+        if (!ivs.empty()) {
+            (void)g_policy_decider->set_ru_intervals(std::move(ivs));
+        }
+    }
+    std::string js = std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+        ",\"previous_sha256\":";
+    append_json_escaped(js, r.previous_sha256);
+    js += ",\"restored_sha256\":";
+    append_json_escaped(js, r.restored_sha256);
+    js += ",\"error\":";
+    append_json_escaped(js, r.error);
+    js.push_back('}');
+    return to_jstring_utf8(env, js);
+}
+
 JNIEXPORT jstring JNICALL AWG_JNI(nativeFeedValidate)(JNIEnv* env, jclass, jstring candidate, jlong prevRules) {
     bool ok_c = false;
-    std::string cand = to_utf8_str(env, candidate, 9U * 1024U * 1024U, &ok_c);
+    std::string cand = to_utf8_str(env, candidate, 16U * 1024U * 1024U, &ok_c);
     if (!ok_c) return to_jstring_utf8(env, "{\"ok\":false,\"valid_rules\":0,\"allow_rules\":0,\"ratio_pct\":0,\"error\":\"invalid input\"}");
     const std::size_t prev = prevRules <= 0 ? 0U
         : (static_cast<std::uint64_t>(prevRules) > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())
@@ -1793,6 +2331,127 @@ JNIEXPORT jstring JNICALL AWG_JNI(nativeFeedValidate)(JNIEnv* env, jclass, jstri
     return to_jstring_utf8(env, json);
 }
 
+JNIEXPORT jstring JNICALL AWG_JNI(nativeAdblockProbeJson)(
+    JNIEnv* env, jclass, jstring blockedDomain, jstring controlDomain, jstring verdictStr, jlong netHandle) {
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const std::string blocked = to_utf8_str(env, blockedDomain, 256U, &ok1);
+    const std::string control = to_utf8_str(env, controlDomain, 256U, &ok2);
+    const std::string verdict = to_utf8_str(env, verdictStr, 32U, &ok3);
+    if (!ok1 || !ok2 || !ok3 || blocked.empty() || control.empty()) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"invalid_input\"}");
+    }
+    const std::string eff_verdict = verdict.empty() ? "always_null" : verdict;
+#ifdef AWG_HAS_RESOLVER
+    const std::uint64_t nh = netHandle != 0 ? to_net_handle(netHandle) : g_current_net_handle.load(std::memory_order_acquire);
+    std::shared_ptr<ResolverSession> sess;
+    {
+        std::lock_guard<std::mutex> lk(g_state_mu);
+        sess = g_session;
+    }
+    struct LiveProbeUpstream final : awgcore::ports::IAsyncResolver {
+        std::uint64_t nh{0};
+        std::shared_ptr<ResolverSession> sess;
+        LiveProbeUpstream(std::uint64_t h, std::shared_ptr<ResolverSession> s) noexcept
+            : nh(h), sess(std::move(s)) {}
+        bool resolve_wire_async(std::span<const std::uint8_t> query, WireCb cb) noexcept override {
+            const auto qv = awgcore::resolver::parse_dns_query(query);
+            if (!qv || !cb) {
+                return false;
+            }
+            if (sess) {
+                auto w = std::make_shared<WireWait>();
+                std::vector<std::uint8_t> qcopy(query.begin(), query.end());
+                bool posted = false;
+                {
+                    std::lock_guard<std::mutex> lk(sess->mu);
+                    if (!sess->shutting_down && sess->loop && sess->front) {
+                        std::erase_if(sess->waiters, [](const auto& wp) { return wp.expired(); });
+                        sess->waiters.push_back(w);
+                        auto sp = sess;
+                        posted = sess->loop->post([sp, w, qcopy = std::move(qcopy)]() {
+                            AsyncDnsFront* front = nullptr;
+                            {
+                                std::lock_guard<std::mutex> lk(sp->mu);
+                                if (!sp->shutting_down) front = sp->front.get();
+                            }
+                            if (!front || !front->resolve_wire_async(qcopy, [w](std::vector<std::uint8_t> r) {
+                                {
+                                    std::lock_guard<std::mutex> wlk(w->mu);
+                                    w->rep = std::move(r);
+                                    w->done = true;
+                                }
+                                w->cv.notify_all();
+                            })) {
+                                {
+                                    std::lock_guard<std::mutex> wlk(w->mu);
+                                    w->done = true;
+                                }
+                                w->cv.notify_all();
+                            }
+                        });
+                    }
+                }
+                if (posted) {
+                    std::unique_lock<std::mutex> wlk(w->mu);
+                    w->cv.wait_for(wlk, std::chrono::milliseconds(5000), [&] { return w->done || w->cancelled; });
+                    if (w->done && w->rep.size() >= 12U) {
+                        cb(std::move(w->rep));
+                        return true;
+                    }
+                }
+            }
+            auto ips = android_resolve_for_net(qv->qname, true, nh);
+            if (ips.empty() && nh != 0ULL) {
+                ips = android_resolve_for_net(qv->qname, true, 0ULL);
+            }
+            std::vector<std::uint8_t> rep(query.begin(), query.begin() + static_cast<std::ptrdiff_t>(qv->qd_end));
+            rep[2] = static_cast<std::uint8_t>(0x80U | (query[2] & 0x01U));
+            rep[3] = ips.empty() ? 0x82U : 0x80U;
+            std::fill_n(rep.begin() + 6, 6, std::uint8_t{0});
+            std::uint16_t an = 0;
+            for (const auto& ip : ips) {
+                in_addr a4{};
+                if (::inet_pton(AF_INET, ip.c_str(), &a4) != 1) continue;
+                const std::uint32_t h = ntohl(a4.s_addr);
+                rep.insert(rep.end(), {
+                    0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01,
+                    0x00, 0x00, 0x00, 0x3C, 0x00, 0x04,
+                    static_cast<std::uint8_t>((h >> 24U) & 0xFFU),
+                    static_cast<std::uint8_t>((h >> 16U) & 0xFFU),
+                    static_cast<std::uint8_t>((h >> 8U) & 0xFFU),
+                    static_cast<std::uint8_t>(h & 0xFFU),
+                });
+                ++an;
+            }
+            rep[6] = static_cast<std::uint8_t>((an >> 8U) & 0xFFU);
+            rep[7] = static_cast<std::uint8_t>(an & 0xFFU);
+            cb(std::move(rep));
+            return true;
+        }
+    };
+    LiveProbeUpstream upstream(nh, std::move(sess));
+    awgcore::service::FilteredAsyncResolver filtered(upstream, g_filter_engine, g_posix_clock, nullptr);
+    auto run_one = [&](const std::string& qname) {
+        std::vector<std::uint8_t> wire_rep;
+        const auto qwire = build_wire_query(qname, 1);
+        if (!qwire.empty()) {
+            (void)filtered.resolve_wire_async(qwire, [&](std::vector<std::uint8_t> r) {
+                wire_rep = std::move(r);
+            });
+        }
+        return wire_rep;
+    };
+    const auto blocked_rep = run_one(blocked);
+    const auto control_rep = run_one(control);
+    const auto eval = awgcore::feed::evaluate_adblock_probe(
+        blocked, blocked_rep, control, control_rep, eff_verdict);
+    return to_jstring_utf8(env, awgcore::feed::adblock_probe_to_json(eval));
+#else
+    (void)netHandle;
+    return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"resolver_disabled\"}");
+#endif
+}
+
 JNIEXPORT jboolean JNICALL AWG_JNI(nativeHorizonProbe)(
     JNIEnv* env, jclass, jint fd, jlong netHandle, jboolean spkiMatched) {
     { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
@@ -1803,6 +2462,504 @@ JNIEXPORT jboolean JNICALL AWG_JNI(nativeHorizonProbe)(
     g_horizon_trusted.store(trusted, std::memory_order_release);
     g_policy_decider->set_horizon_trusted(trusted);
     return trusted ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeHorizonEvaluateJson)(
+    JNIEnv* env, jclass, jstring profilesConfText, jstring uplinksText,
+    jlong netHandle, jboolean autoHomeHorizon, jint timeoutMs) {
+    { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
+    bool ok_p = false, ok_u = false;
+    const std::string ptxt = to_utf8_str(env, profilesConfText, 256U * 1024U, &ok_p);
+    const std::string utxt = to_utf8_str(env, uplinksText, 64U * 1024U, &ok_u);
+    if (!ok_p || !ok_u) {
+        return to_jstring_utf8(env, "{\"trusted\":false,\"standby_home_gateway\":false,\"reason\":\"invalid input\"}");
+    }
+    const auto bundle = parse_horizon_bundle(ptxt);
+    const auto uplinks = parse_uplinks_text(utxt);
+    const std::uint64_t nh = netHandle != 0 ? to_net_handle(netHandle) : g_current_net_handle.load(std::memory_order_acquire);
+    const int tmo = (timeoutMs >= 100 && timeoutMs <= 10000) ? static_cast<int>(timeoutMs) : awgcore::horizon::kHorizonProbeTimeoutMs;
+    awgcore::horizon::HorizonEvaluation eval;
+    if (bundle.has_malformed) {
+        eval.trusted = false;
+        eval.standby_home_gateway = false;
+        eval.reason = "malformed horizon config";
+        eval.sealed_zones.push_back("lan");
+        for (const auto& p : bundle.profiles) {
+            if (!p.local_zone.empty() && std::find(eval.sealed_zones.begin(), eval.sealed_zones.end(), p.local_zone) == eval.sealed_zones.end()) {
+                eval.sealed_zones.push_back(p.local_zone);
+            }
+        }
+        for (const auto& mz : bundle.malformed_zones) {
+            if (!mz.empty() && std::find(eval.sealed_zones.begin(), eval.sealed_zones.end(), mz) == eval.sealed_zones.end()) {
+                eval.sealed_zones.push_back(mz);
+            }
+        }
+    } else {
+        auto prober = [nh](std::string_view host, std::uint16_t port, std::string_view sni, int ptmo) {
+            const bool is_lo = (host == "127.0.0.1" || host == "::1");
+            JniProtectFd per_call_prot(nh, is_lo || nh == 0ULL);
+            return awgcore::horizon::probe_tls_spki_pin(host, port, sni, per_call_prot, nh, ptmo);
+        };
+        eval = awgcore::horizon::evaluate_horizons(
+            bundle.profiles, uplinks, autoHomeHorizon == JNI_TRUE, prober, tmo);
+    }
+    const bool tun_active = awgcore::jni_rt::is_tunnel_active();
+    std::string ca_bundle;
+#ifdef AWG_HAS_RESOLVER
+    std::shared_ptr<ResolverSession> sess;
+    {
+        std::lock_guard<std::mutex> lk(g_state_mu);
+        sess = g_session;
+    }
+    if (sess) {
+        const auto pin = resolve_with_pinning(sess->state_dir, sess->tls_bundle_path);
+        if (pin.ok) ca_bundle = pin.resolved_cert_bundle_path;
+    }
+#endif
+    bool need_dot_probe = false;
+    if (!tun_active && eval.trusted && !eval.root_fallback_gateway.empty()) {
+        std::lock_guard<std::mutex> lk(g_horizon_mu);
+        const bool cached = g_home_dot_recheck.fallback_active() &&
+                            g_home_dot_recheck.fallback_gateway() == eval.root_fallback_gateway &&
+                            g_posix_clock.monotonic_ms() < g_home_dot_recheck.next_recheck_ms();
+        need_dot_probe = !cached;
+    }
+    bool probed_dot_ok = true;
+    if (need_dot_probe && !ca_bundle.empty()) {
+        JniProtectFd dprot(nh, nh == 0ULL);
+        probed_dot_ok = awgcore::horizon::probe_tls_verified(
+            "1.1.1.1", 853, "cloudflare-dns.com", ca_bundle, dprot, nh, awgcore::horizon::kHomeDotProbeTimeoutMs);
+        if (!probed_dot_ok) {
+            probed_dot_ok = awgcore::horizon::probe_tls_verified(
+                "9.9.9.9", 853, "dns.quad9.net", ca_bundle, dprot, nh, awgcore::horizon::kHomeDotProbeTimeoutMs);
+        }
+    }
+    bool dot_fallback = false;
+    bool horizon_changed = false;
+    {
+        std::lock_guard<std::mutex> lk(g_horizon_mu);
+        dot_fallback = g_home_dot_recheck.update(eval, tun_active, [&]() { return probed_dot_ok; });
+        horizon_changed = (g_horizon_eval.trusted != eval.trusted) ||
+                          (g_horizon_eval.local_zone != eval.local_zone) ||
+                          (g_horizon_eval.local_dns_servers != eval.local_dns_servers) ||
+                          (g_horizon_eval.sealed_zones != eval.sealed_zones) ||
+                          (g_horizon_dot_fallback != dot_fallback);
+        g_horizon_eval = eval;
+        g_horizon_dot_fallback = dot_fallback;
+    }
+    g_horizon_trusted.store(eval.trusted, std::memory_order_release);
+    g_policy_decider->set_horizon_state(eval.trusted, eval.local_zone, eval.local_dns_servers);
+#ifdef AWG_HAS_RESOLVER
+    if (horizon_changed && sess) {
+        const TlsPinningResult pin = resolve_with_pinning(sess->state_dir, sess->tls_bundle_path);
+        if (pin.ok) {
+            std::string tdns;
+            {
+                std::lock_guard<std::mutex> lk(g_tunnel_dns_mu);
+                tdns = g_tunnel_dns_upstream;
+            }
+            const std::string direct_cfg = build_ub_cfg(pin, sess->disable_ipv6, "");
+            const std::string tun_cfg = build_tunnel_ub_cfg(pin, sess->disable_ipv6, tdns, nullptr);
+            std::lock_guard<std::mutex> lk(sess->mu);
+            if (!sess->shutting_down && sess->loop && !sess->loop_exited) {
+                (void)sess->loop->post([sess, direct_cfg, tun_cfg]() {
+                    UnboundEventContext* direct_ctx = nullptr;
+                    std::shared_ptr<TunnelLoopState> tls;
+                    {
+                        std::lock_guard<std::mutex> slk(sess->mu);
+                        if (!sess->shutting_down) {
+                            direct_ctx = sess->ctx.get();
+                            tls = sess->tunnel_loop_state.lock();
+                        }
+                    }
+                    if (direct_ctx) (void)direct_ctx->reconfigure_from_text(direct_cfg, sess->state_dir);
+                    if (tls) {
+                        std::lock_guard<std::mutex> tlk(tls->mu);
+                        if (tls->ctx && !tls->destroyed) (void)tls->ctx->reconfigure_from_text(tun_cfg, sess->state_dir);
+                    }
+                });
+            }
+        }
+    }
+#endif
+    std::string js = awgcore::horizon::evaluation_to_json(eval);
+    if (!js.empty() && js.back() == '}') {
+        js.pop_back();
+        js += std::string(",\"home_dot_fallback\":") + (dot_fallback ? "true" : "false") + "}";
+    }
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeHorizonStatusJson)(JNIEnv* env, jclass) {
+    awgcore::horizon::HorizonEvaluation eval;
+    bool dot_fallback = false;
+    {
+        std::lock_guard<std::mutex> lk(g_horizon_mu);
+        eval = g_horizon_eval;
+        dot_fallback = g_horizon_dot_fallback;
+    }
+    std::string js = awgcore::horizon::evaluation_to_json(eval);
+    if (!js.empty() && js.back() == '}') {
+        js.pop_back();
+        js += std::string(",\"home_dot_fallback\":") + (dot_fallback ? "true" : "false") + "}";
+    }
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeTetherEvaluateJson)(
+    JNIEnv* env, jclass, jstring configuredMode, jstring dumpsysText, jstring ipAddrJson,
+    jboolean tunnelActive, jboolean lockdownEnabled, jboolean killSwitch,
+    jboolean rootAvailable, jboolean fullRulesInstalled) {
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const std::string mode_s = to_utf8_str(env, configuredMode, 32U, &ok1);
+    const std::string dump_s = to_utf8_str(env, dumpsysText, 512U * 1024U, &ok2);
+    const std::string ip_s = to_utf8_str(env, ipAddrJson, 256U * 1024U, &ok3);
+    if (!ok1 || !ok2 || !ok3) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"status\":\"error\",\"error\":\"invalid_input\"}");
+    }
+    const auto mode = awgcore::net::parse_tether_mode(mode_s);
+    if (!mode) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"status\":\"error\",\"error\":\"invalid_tether_mode\"}");
+    }
+    const auto dsnap = awgcore::net::parse_dumpsys_tethering(dump_s);
+    const auto ip_ifaces = awgcore::net::parse_ip_json_tether_ifaces(ip_s);
+    awgcore::net::TetherProbeInput in;
+    in.configured_mode = *mode;
+    in.tunnel_active = (tunnelActive == JNI_TRUE) || awgcore::jni_rt::is_tunnel_active();
+    in.lockdown_enabled = (lockdownEnabled == JNI_TRUE);
+    in.kill_switch = (killSwitch == JNI_TRUE);
+    in.bpf_offload_enabled = dsnap.bpf_offload_enabled;
+    in.root_available = (rootAvailable == JNI_TRUE);
+    in.full_rules_installed = (fullRulesInstalled == JNI_TRUE);
+    in.upstream_iface = dsnap.upstream_iface;
+    in.active_tether_ifaces = dsnap.active_ifaces;
+    for (const auto& iface : ip_ifaces) {
+        if (std::find(in.active_tether_ifaces.begin(), in.active_tether_ifaces.end(), iface) == in.active_tether_ifaces.end()) {
+            in.active_tether_ifaces.push_back(iface);
+        }
+    }
+    return to_jstring_utf8(env, awgcore::net::tether_evaluation_to_json(awgcore::net::evaluate_tether(in)));
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeTetherRootPlanJson)(
+    JNIEnv* env, jclass, jstring op, jstring ifacesCsv, jstring tunIface,
+    jint fwmark, jint tableId, jint mssClamp) {
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const std::string op_s = to_utf8_str(env, op, 32U, &ok1);
+    const std::string csv = to_utf8_str(env, ifacesCsv, 4096U, &ok2);
+    const std::string tun = to_utf8_str(env, tunIface, 64U, &ok3);
+    if (!ok1 || !ok2 || !ok3 || fwmark <= 0 || tableId <= 0 || mssClamp <= 0 || mssClamp > 65535) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"commands\":[],\"error\":\"invalid_input\"}");
+    }
+    std::vector<std::string> ifaces;
+    std::size_t p = 0;
+    while (p < csv.size()) {
+        const std::size_t c = csv.find(',', p);
+        std::string_view tok = (c == std::string::npos) ? std::string_view(csv).substr(p) : std::string_view(csv).substr(p, c - p);
+        p = (c == std::string::npos) ? csv.size() : c + 1U;
+        while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
+        while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
+        if (!tok.empty()) ifaces.emplace_back(tok);
+    }
+    if (op_s != "install" && op_s != "remove") {
+        return to_jstring_utf8(env, "{\"ok\":false,\"commands\":[],\"error\":\"invalid_op\"}");
+    }
+    const auto plan = (op_s == "remove")
+        ? awgcore::net::build_full_tether_remove_commands(
+              ifaces, tun, static_cast<std::uint32_t>(fwmark), static_cast<std::uint32_t>(tableId), static_cast<std::uint16_t>(mssClamp))
+        : awgcore::net::build_full_tether_install_commands(
+              ifaces, tun, static_cast<std::uint32_t>(fwmark), static_cast<std::uint32_t>(tableId), static_cast<std::uint16_t>(mssClamp));
+    return to_jstring_utf8(env, awgcore::net::tether_root_plan_to_json(plan));
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeTetherDetectLeftoversJson)(
+    JNIEnv* env, jclass, jstring ipRuleOut, jstring mangleOut, jstring natOut, jstring filterOut,
+    jint fwmark, jint tableId) {
+    bool ok1 = false, ok2 = false, ok3 = false, ok4 = false;
+    const std::string r_s = to_utf8_str(env, ipRuleOut, 256U * 1024U, &ok1);
+    const std::string m_s = to_utf8_str(env, mangleOut, 256U * 1024U, &ok2);
+    const std::string n_s = to_utf8_str(env, natOut, 256U * 1024U, &ok3);
+    const std::string f_s = to_utf8_str(env, filterOut, 256U * 1024U, &ok4);
+    if (!ok1 || !ok2 || !ok3 || !ok4 || fwmark <= 0 || tableId <= 0) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"leftovers\":[],\"count\":0}");
+    }
+    const auto items = awgcore::net::detect_tether_leftovers(
+        r_s, m_s, n_s, static_cast<std::uint32_t>(fwmark), static_cast<std::uint32_t>(tableId), f_s);
+    std::string js = "{\"ok\":true,\"count\":" + std::to_string(items.size()) + ",\"leftovers\":[";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i > 0U) js.push_back(',');
+        append_json_escaped(js, items[i]);
+    }
+    js += "]}";
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jint JNICALL AWG_JNI(nativePolicySetFirewallJson)(
+    JNIEnv* env, jclass, jstring firewallJson, jstring transport) {
+    bool ok1 = false, ok2 = false;
+    const std::string fjs = to_utf8_str(env, firewallJson, 256U * 1024U, &ok1);
+    const std::string tr = to_utf8_str(env, transport, 32U, &ok2);
+    if (!ok1 || !ok2) return -EINVAL;
+    auto rules = awgcore::policy::parse_app_firewall_json(fjs);
+    const jint count = static_cast<jint>(rules.size());
+    g_policy_decider->set_firewall_rules(std::move(rules));
+    if (!tr.empty()) {
+        g_policy_decider->set_net_transport(awgcore::policy::parse_net_transport(tr));
+    }
+    return count;
+}
+
+JNIEXPORT void JNICALL AWG_JNI(nativePolicySetTransport)(JNIEnv* env, jclass, jstring transport) {
+    bool ok = false;
+    const std::string tr = to_utf8_str(env, transport, 32U, &ok);
+    if (ok && !tr.empty()) {
+        g_policy_decider->set_net_transport(awgcore::policy::parse_net_transport(tr));
+    }
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativePauseStartJson)(JNIEnv* env, jclass, jint ttlSec) {
+    bool paused = false;
+    std::int64_t rem = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_pause_mu);
+        g_pause_lease.start_pause(ttlSec > 0 ? static_cast<std::int64_t>(ttlSec) : awgcore::policy::kDefaultPauseTtlSec);
+        paused = g_pause_lease.is_paused();
+        rem = g_pause_lease.remaining_sec();
+        g_policy_decider->set_pause_until_mono_ms(paused ? g_pause_lease.expires_mono_ms() : 0, &g_posix_clock);
+    }
+    const std::string js = std::string("{\"ok\":true,\"paused\":") + (paused ? "true" : "false") +
+        ",\"remaining_sec\":" + std::to_string(rem) + "}";
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativePauseResumeJson)(JNIEnv* env, jclass) {
+    {
+        std::lock_guard<std::mutex> lk(g_pause_mu);
+        g_pause_lease.resume();
+        g_policy_decider->set_pause_until_mono_ms(0, nullptr);
+    }
+    return to_jstring_utf8(env, "{\"ok\":true,\"paused\":false,\"remaining_sec\":0}");
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativePauseStatusJson)(JNIEnv* env, jclass) {
+    bool paused = false;
+    std::int64_t rem = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_pause_mu);
+        paused = g_pause_lease.is_paused();
+        rem = g_pause_lease.remaining_sec();
+        if (!paused) {
+            g_policy_decider->set_pause_until_mono_ms(0, nullptr);
+        }
+    }
+    const std::string js = std::string("{\"ok\":true,\"paused\":") + (paused ? "true" : "false") +
+        ",\"remaining_sec\":" + std::to_string(rem) + "}";
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeParsePhase2ProfileJson)(JNIEnv* env, jclass, jstring rawStr) {
+    bool ok = false;
+    std::string raw = to_utf8_str(env, rawStr, 512U * 1024U, &ok);
+    if (!ok || raw.empty()) {
+        awgcore::gateway::secure_clear(raw);
+        return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"invalid_input\"}");
+    }
+    auto parsed = awgcore::awg::parse_phase2_profile(raw);
+    awgcore::gateway::secure_clear(raw);
+    if (!parsed.ok) {
+        awgcore::gateway::secure_clear(parsed.spec.uuid_or_password);
+        std::string err = "{\"ok\":false,\"error\":";
+        append_json_escaped(err, parsed.error);
+        err.push_back('}');
+        return to_jstring_utf8(env, err);
+    }
+    std::string spec_js = awgcore::awg::phase2_spec_to_json(parsed.spec);
+    awgcore::gateway::secure_clear(parsed.spec.uuid_or_password);
+    jstring ret = nullptr;
+    if (spec_js.size() >= 2U && spec_js.front() == '{') {
+        spec_js.insert(1U, "\"ok\":true,");
+        ret = to_jstring_utf8(env, spec_js);
+    } else {
+        ret = to_jstring_utf8(env, "{\"ok\":false,\"error\":\"encode_failed\"}");
+    }
+    awgcore::gateway::secure_clear(spec_js);
+    return ret;
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeParseSubscriptionPayloadJson)(
+    JNIEnv* env, jclass, jstring urlStr, jstring payloadStr) {
+    bool ok1 = false, ok2 = false;
+    std::string url = to_utf8_str(env, urlStr, 4096U, &ok1);
+    std::string pay = to_utf8_str(env, payloadStr, 1024U * 1024U, &ok2);
+    if (!ok1 || !ok2) {
+        awgcore::gateway::secure_clear(url);
+        awgcore::gateway::secure_clear(pay);
+        return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"invalid_input\"}");
+    }
+    if (!url.empty()) {
+        const auto uchk = awgcore::awg::validate_subscription_url(url);
+        awgcore::gateway::secure_clear(url);
+        if (!uchk.ok) {
+            awgcore::gateway::secure_clear(pay);
+            std::string err = "{\"ok\":false,\"error\":";
+            append_json_escaped(err, uchk.error);
+            err.push_back('}');
+            return to_jstring_utf8(env, err);
+        }
+    }
+    auto sub = awgcore::awg::parse_subscription_payload(pay);
+    awgcore::gateway::secure_clear(pay);
+    if (!sub.ok) {
+        for (auto& e : sub.entries) awgcore::gateway::secure_clear(e.raw_uri);
+        std::string err = "{\"ok\":false,\"count\":0,\"skipped\":" + std::to_string(sub.skipped) + ",\"error\":";
+        append_json_escaped(err, sub.error);
+        err.push_back('}');
+        return to_jstring_utf8(env, err);
+    }
+    std::string out = "{\"ok\":true,\"count\":" + std::to_string(sub.entries.size()) +
+        ",\"skipped\":" + std::to_string(sub.skipped) + ",\"schemes\":[";
+    for (std::size_t i = 0; i < sub.entries.size(); ++i) {
+        if (i > 0U) out.push_back(',');
+        append_json_escaped(out, sub.entries[i].scheme);
+        awgcore::gateway::secure_clear(sub.entries[i].raw_uri);
+    }
+    out += "]}";
+    return to_jstring_utf8(env, out);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeXraySelfTestJson)(JNIEnv* env, jclass, jlong netHandle) {
+    { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
+    const std::uint64_t nh = to_net_handle(netHandle);
+    JniProtectFd protect(nh, nh == 0ULL, true);
+    char* raw = awgbridge_xray_self_test(reinterpret_cast<void*>(&awg_gateway_jni_protect), &protect);
+    if (!raw) return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"bridge_null\"}");
+    std::string js(raw);
+    awgbridge_free_str(raw);
+    const int pcount = protect.protected_fd_count();
+    if (pcount < 4) {
+        const auto pos = js.find("\"ok\":true");
+        if (pos != std::string::npos) js.replace(pos, 9, "\"ok\":false");
+    }
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeDoubleVpnPlanJson)(
+    JNIEnv* env, jclass, jstring hop1Uapi, jstring hop2Uapi, jint hop1Mtu,
+    jstring hop1Country, jstring hop2Country) {
+    bool ok1 = false, ok2 = false, ok3 = false, ok4 = false;
+    std::string u1 = to_utf8_str(env, hop1Uapi, 65536U, &ok1);
+    std::string u2 = to_utf8_str(env, hop2Uapi, 65536U, &ok2);
+    const std::string c1 = to_utf8_str(env, hop1Country, 32U, &ok3);
+    const std::string c2 = to_utf8_str(env, hop2Country, 32U, &ok4);
+    if (!ok1 || !ok2 || !ok3 || !ok4) {
+        awgcore::gateway::secure_clear(u1);
+        awgcore::gateway::secure_clear(u2);
+        return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"invalid_input\"}");
+    }
+    const std::uint16_t mtu = (hop1Mtu > 0 && hop1Mtu <= 65535) ? static_cast<std::uint16_t>(hop1Mtu) : 1280U;
+    const auto plan = awgcore::awg::plan_double_vpn(u1, u2, mtu, c1, c2);
+    awgcore::gateway::secure_clear(u1);
+    awgcore::gateway::secure_clear(u2);
+    return to_jstring_utf8(env, awgcore::awg::double_vpn_plan_to_json(plan));
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeDoubleVpnSelfTestJson)(JNIEnv* env, jclass, jlong netHandle) {
+    { pthread_mutex_lock(&g_prot_mu); if (!g_jvm && env) env->GetJavaVM(&g_jvm); pthread_mutex_unlock(&g_prot_mu); }
+    const std::uint64_t nh = to_net_handle(netHandle);
+    JniProtectFd protect(nh, nh == 0ULL, true);
+    char* raw = awgbridge_double_vpn_self_test(reinterpret_cast<void*>(&awg_gateway_jni_protect), &protect);
+    if (!raw) return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"bridge_null\"}");
+    std::string js(raw);
+    awgbridge_free_str(raw);
+    const int pcount = protect.protected_fd_count();
+    if (pcount < 1) {
+        const auto pos = js.find("\"ok\":true");
+        if (pos != std::string::npos) js.replace(pos, 9, "\"ok\":false");
+    }
+    return to_jstring_utf8(env, js);
+}
+
+static bool is_valid_abs_ca_dir(const std::string& p) noexcept {
+    if (p.empty() || p.front() != '/' || p.find('\0') != std::string::npos) return false;
+    for (std::size_t pos = 0; pos < p.size();) {
+        const std::size_t sl = p.find('/', pos);
+        const std::string_view seg = (sl == std::string::npos) ? std::string_view(p).substr(pos)
+                                                               : std::string_view(p).substr(pos, sl - pos);
+        if (seg == "..") return false;
+        pos = (sl == std::string::npos) ? p.size() : sl + 1U;
+    }
+    return true;
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeHttpsCaEnsureJson)(JNIEnv* env, jclass, jstring caDirStr) {
+    bool ok = false;
+    const std::string ca_dir = to_utf8_str(env, caDirStr, 1024U, &ok);
+    if (!ok || !is_valid_abs_ca_dir(ca_dir)) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"exists\":false,\"error\":\"invalid_ca_dir\"}");
+    }
+    awgcore::filter::DeviceCaManager mgr;
+    const auto st = mgr.ensure_or_load(ca_dir);
+    std::string js = std::string("{\"ok\":") + (st.ok ? "true" : "false") +
+        ",\"exists\":" + (st.exists ? "true" : "false") + ",\"fingerprint_sha256\":";
+    append_json_escaped(js, st.fingerprint_sha256);
+    js += ",\"cert_path\":";
+    append_json_escaped(js, st.cert_path);
+    js += ",\"error\":";
+    append_json_escaped(js, st.error);
+    js.push_back('}');
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jboolean JNICALL AWG_JNI(nativeHttpsCaReset)(JNIEnv* env, jclass, jstring caDirStr) {
+    bool ok = false;
+    const std::string ca_dir = to_utf8_str(env, caDirStr, 1024U, &ok);
+    if (!ok || !is_valid_abs_ca_dir(ca_dir)) return JNI_FALSE;
+    awgcore::filter::DeviceCaManager mgr;
+    return mgr.reset(ca_dir) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeHttpsPolicyEvaluateJson)(
+    JNIEnv* env, jclass, jboolean enabled, jstring optInCsvStr, jstring pkgStr, jstring sniStr) {
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const std::string csv = to_utf8_str(env, optInCsvStr, 16384U, &ok1);
+    const std::string pkg = to_utf8_str(env, pkgStr, 256U, &ok2);
+    const std::string sni = to_utf8_str(env, sniStr, 256U, &ok3);
+    if (!ok1 || !ok2 || !ok3) return to_jstring_utf8(env, "{\"ok\":false,\"intercept\":false,\"reason\":\"invalid_input\"}");
+    awgcore::filter::HttpsFilterPolicy pol;
+    pol.set_enabled(enabled == JNI_TRUE);
+    std::vector<std::string> pkgs;
+    for (std::size_t pos = 0; pos < csv.size();) {
+        const std::size_t sep = csv.find_first_of(",\n", pos);
+        const std::string tok = (sep == std::string::npos) ? csv.substr(pos) : csv.substr(pos, sep - pos);
+        pos = (sep == std::string::npos) ? csv.size() : sep + 1U;
+        if (!tok.empty()) pkgs.push_back(tok);
+    }
+    pol.set_opt_in_packages(std::move(pkgs));
+    const auto dec = pol.should_intercept(pkg, sni);
+    std::string js = std::string("{\"ok\":true,\"intercept\":") + (dec.intercept ? "true" : "false") + ",\"reason\":";
+    append_json_escaped(js, dec.reason);
+    js.push_back('}');
+    return to_jstring_utf8(env, js);
+}
+
+JNIEXPORT jstring JNICALL AWG_JNI(nativeHttpsMitmSelfTestJson)(JNIEnv* env, jclass, jstring caDirStr) {
+    bool ok = false;
+    const std::string base_dir = to_utf8_str(env, caDirStr, 1024U, &ok);
+    if (!ok || !is_valid_abs_ca_dir(base_dir)) {
+        return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"invalid_ca_dir\"}");
+    }
+    (void)::mkdir(base_dir.c_str(), 0700);
+    std::string tmpl = base_dir + "/selftest-XXXXXX";
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    char* sub = ::mkdtemp(buf.data());
+    if (!sub) return to_jstring_utf8(env, "{\"ok\":false,\"error\":\"mkdtemp_failed\"}");
+    const std::string sub_dir(sub);
+    const auto res = awgcore::filter::run_https_mitm_self_test(sub_dir);
+    awgcore::filter::DeviceCaManager cleaner;
+    (void)cleaner.reset(sub_dir);
+    (void)::rmdir(sub_dir.c_str());
+    return to_jstring_utf8(env, awgcore::filter::https_mitm_self_test_to_json(res));
 }
 
 }  // extern "C"

@@ -93,6 +93,49 @@ void TunBridge::set_cross_loop_dispatch(PostFn post_to_tun, PostFn post_to_liste
     impl_->post_to_listener = std::move(post_to_listener);
 }
 
+void TunBridge::set_uid_resolver(UidResolverFn resolver) noexcept {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lk(impl_->dispatch_mu);
+    impl_->uid_resolver = std::move(resolver);
+}
+
+std::int32_t TunBridge::Impl::lookup_flow_uid(const ParsedIpv4& p) noexcept {
+    if (p.proto != 6U && p.proto != 17U) {
+        return -1;
+    }
+    UidResolverFn fn;
+    {
+        std::lock_guard<std::mutex> lk(dispatch_mu);
+        fn = uid_resolver;
+    }
+    if (!fn) {
+        return -1;
+    }
+    const std::int64_t now = monotonic_ms_now();
+    for (const auto& entry : uid_cache) {
+        if (entry.proto == p.proto &&
+            entry.src_ip == p.src_ip &&
+            entry.src_port == p.src_port &&
+            entry.dst_ip == p.dst_ip &&
+            entry.dst_port == p.dst_port &&
+            entry.expires_ms > now) {
+            return entry.uid;
+        }
+    }
+    const std::int32_t uid = fn(p.proto, p.src_ip, p.src_port, p.dst_ip, p.dst_port);
+    const std::int64_t ttl_ms = (uid >= 0) ? kUidCacheTtlMs : 500LL;
+    const UidCacheEntry rec{
+        p.proto, p.src_ip, p.src_port, p.dst_ip, p.dst_port, uid, now + ttl_ms
+    };
+    if (uid_cache.size() < kUidCacheCap) {
+        uid_cache.push_back(rec);
+    } else {
+        uid_cache[uid_cache_next % kUidCacheCap] = rec;
+        uid_cache_next = (uid_cache_next + 1U) % kUidCacheCap;
+    }
+    return uid;
+}
+
 void TunBridge::on_tun_packet(std::span<const std::uint8_t> pkt) noexcept {
     if (!impl_ || !impl_->lwip_ready || pkt.size() < 20U) {
         if (impl_) ++impl_->stats_data.dropped_malformed;
@@ -106,7 +149,9 @@ void TunBridge::on_tun_packet(std::span<const std::uint8_t> pkt) noexcept {
     const auto proto = (p.proto == 6U) ? ports::Proto::Tcp
                      : (p.proto == 17U) ? ports::Proto::Udp
                                         : ports::Proto::Icmp;
-    auto dec = impl_->decider.decide({p.dst_ip, p.dst_port, proto, -1});
+    const bool is_local_dns = (p.dst_ip == impl_->cfg.dns_ipv4_host && p.dst_port == 53U);
+    const std::int32_t uid = is_local_dns ? -1 : impl_->lookup_flow_uid(p);
+    auto dec = impl_->decider.decide({p.dst_ip, p.dst_port, proto, uid});
     if (p.dst_ip == impl_->cfg.dns_ipv4_host && p.dst_port == 853U && (p.proto == 17U || p.proto == 6U)) {
         dec.dir = ports::Direction::Block;
     } else if (p.dst_ip == impl_->cfg.dns_ipv4_host && p.dst_port == 53U &&

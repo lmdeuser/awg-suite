@@ -175,6 +175,8 @@
     <string name="protection_toggle_adblock_desc">Block ads and tracker domains</string>
     <string name="protection_toggle_kill_switch">Kill Switch</string>
     <string name="protection_toggle_kill_switch_desc">Drop all non-VPN traffic when tunnel is down</string>
+    <string name="protection_toggle_https">HTTPS cosmetic filtering (opt-in)</string>
+    <string name="protection_toggle_https_desc">Local device CA (0600); banks and pinned apps always bypassed</string>
     <string name="protection_update_filters">Update filters</string>
     <string name="protection_filters_updated">Filters updated</string>
     <string name="protection_filters_update_failed">Filter update failed: %1$s</string>
@@ -224,6 +226,12 @@
     <string name="settings_fake_gps_desc">Sync mock location with active VPN server</string>
     <string name="settings_fake_gps_hint">Allow mock location app in Developer Options to enable</string>
     <string name="settings_fake_gps_denied">Mock location permission denied</string>
+    <string name="settings_fake_gps_coords_hint">lat, lon (e.g. 52.3676, 4.9041)</string>
+    <string name="settings_fake_gps_label_hint">Label (e.g. Amsterdam)</string>
+    <string name="settings_fake_gps_country_hint">Country ISO-2 (e.g. NL)</string>
+    <string name="settings_fake_gps_saved_prefix">Saved (%1$d): %2$s</string>
+    <string name="settings_fake_gps_invalid_input">Invalid coordinates or country code</string>
+    <string name="settings_fake_gps_custom_label">Custom</string>
     <string name="settings_theme_title">Theme</string>
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_language_title">Language</string>

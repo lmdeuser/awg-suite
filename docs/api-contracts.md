@@ -32,8 +32,11 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | Call | API | verify |
 |------|-----|--------|
 | `ConnectivityManager.getActiveNetwork()` | 23 | |
-| `ConnectivityManager.getConnectionOwnerUid(int, InetSocketAddress, InetSocketAddress)` (non-root loopback -> -1 INVALID_UID; re-verify TUN flow M3-004) | 29 | yes |
+| `ConnectivityManager.getConnectionOwnerUid(int, InetSocketAddress, InetSocketAddress)` (verified live TUN UDP + TCP on <DEVICE_SERIAL>: owner_uid_tun=10466 == self) | 29 | |
 | `ConnectivityManager.getLinkProperties(Network)` | 21 | |
+| `LinkAddress.getAddress()` / `getPrefixLength()` (`android.net.LinkAddress`) | 21 | Dynamic local IP/subnet discovery for horizon evaluation |
+| `LinkProperties.getInterfaceName()` / `getLinkAddresses()` / `getRoutes()` (`android.net.LinkProperties`) | 21 | Dynamic uplink discovery for horizon evaluation |
+| `RouteInfo.isDefaultRoute()` / `getGateway()` (`android.net.RouteInfo`) | 21 | Dynamic default gateway discovery for horizon evaluation |
 | `ConnectivityManager.registerDefaultNetworkCallback(NetworkCallback)` | 24 | |
 | `ConnectivityManager.registerNetworkCallback(NetworkRequest, NetworkCallback)` | 21 | |
 | `ConnectivityManager.unregisterNetworkCallback(NetworkCallback)` | 21 | |
@@ -46,6 +49,7 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `NetworkCapabilities.hasTransport(int)` / `TRANSPORT_WIFI` / `TRANSPORT_CELLULAR` / `TRANSPORT_ETHERNET` (`android.net.NetworkCapabilities`) | 21 | |
 | `NetworkRequest` / `NetworkRequest.Builder` (`android.net.NetworkRequest`) | 21 | |
 | `OsConstants.IPPROTO_TCP` (`android.system.OsConstants`) | 21 | |
+| `OsConstants.IPPROTO_UDP` (`android.system.OsConstants`) | 21 | Live TUN UDP flow owner UID probe (M3-004) |
 
 ## Location (SPEC 12, pure AOSP only)
 
@@ -266,6 +270,7 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | Call | API | verify |
 |------|-----|--------|
 | `nativeAbiVersion()` (`AWG_JNI(nativeAbiVersion)`) | 33 | |
+| `nativeAdblockProbeJson(String, String, String, long)` (`AWG_JNI(nativeAdblockProbeJson)`) | 33 | Runs live blocked-vs-control DNS probe through `FilteredAsyncResolver` and evaluates verdict |
 | `nativePolicyReplay()` (`AWG_JNI(nativePolicyReplay)`) | 33 | ASan only, returns T29 count and pinned digest |
 | `BroadcastReceiver.setResultData(String)` | 33 | Ordered debug self-test result |
 | `nativeAwgCreateSession(String, long)` (`AWG_JNI(nativeAwgCreateSession)`) | 33 | |
@@ -274,6 +279,9 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `nativeAwgWatchdogSelfTest(String, String)` (`AWG_JNI(nativeAwgWatchdogSelfTest)`) | 33 | |
 | `nativeAwgWatchdogStatusJson()` (`AWG_JNI(nativeAwgWatchdogStatusJson)`) | 33 | |
 | `nativeBuildPremiumV2VpnKey(String, String, String, String, String, String)` (`AWG_JNI(nativeBuildPremiumV2VpnKey)`) | 33 | Encodes Premium v2 `vpn://` key via C++ `build_premium_v2_vpn_key` or null |
+| `nativeCtrlAuditJson(boolean, boolean)` (`AWG_JNI(nativeCtrlAuditJson)`) | 33 | Runs C++ `core/ctrl` read-only audit against live policy and resolver state |
+| `nativeCtrlExplainJson(String, int, int, int)` (`AWG_JNI(nativeCtrlExplainJson)`) | 33 | Runs C++ `core/ctrl` canonical 13-step explain and DNS path JSON |
+| `nativePolicyApplyFiles(String, String, String, String, String, boolean, boolean, boolean, String)` (`AWG_JNI(nativePolicyApplyFiles)`) | 33 | Parses `policy.conf`, `direct-exceptions.conf`, `app-split.conf`, `split_routes` into live `PolicyEngine` |
 | `nativeX25519PrivateKey()` (`AWG_JNI(nativeX25519PrivateKey)`) | 33 | Returns zeroizable private key bytes |
 | `nativeX25519PublicKey(byte[])` (`AWG_JNI(nativeX25519PublicKey)`) | 33 | Derives public key and clears native copy |
 | `nativeExtractGatewayConfig(String, String, String, String)` (`AWG_JNI(nativeExtractGatewayConfig)`) | 33 | Extracts `uapi`, `raw_conf`, `dns1`, `dns2`, `service_info` JSON from Gateway `v1/config` response |
@@ -289,7 +297,14 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `nativeGatewayPost(long, String, String, String)` (`AWG_JNI(nativeGatewayPost)`) | 33 | Blocking call; use off the UI thread |
 | `nativeGatewayTransportSelfTest(long)` (`AWG_JNI(nativeGatewayTransportSelfTest)`) | 33 | Loopback only; reports real protected fd count |
 | `nativeHealthCheck()` (`AWG_JNI(nativeHealthCheck)`) | 33 | |
+| `nativeHorizonEvaluateJson(String, String, long, boolean, int)` (`AWG_JNI(nativeHorizonEvaluateJson)`) | 33 | Evaluates `horizons.d` profiles against live uplinks via real CERT_NONE TLS SPKI probe and 60s DoT recheck |
 | `nativeHorizonProbe(int, long, boolean)` (`AWG_JNI(nativeHorizonProbe)`) | 33 | Runs C++ HorizonMonitor trust probe and updates home bypass flag |
+| `nativeHorizonStatusJson()` (`AWG_JNI(nativeHorizonStatusJson)`) | 33 | Returns latest horizon evaluation and home-gateway DoT fallback status JSON |
+| `nativePauseResumeJson()` (`AWG_JNI(nativePauseResumeJson)`) | 33 | Cancels active pause TTL lease and clears direct passthrough override |
+| `nativePauseStartJson(int)` (`AWG_JNI(nativePauseStartJson)`) | 33 | Starts bounded monotonic pause TTL lease and enables lockdown-safe direct passthrough |
+| `nativePauseStatusJson()` (`AWG_JNI(nativePauseStatusJson)`) | 33 | Returns current pause lease status and remaining TTL seconds |
+| `nativePolicySetFirewallJson(String, String)` (`AWG_JNI(nativePolicySetFirewallJson)`) | 33 | Loads L4 per-app Wi-Fi/cellular firewall rules and active transport into `MutablePolicyDecider` |
+| `nativePolicySetTransport(String)` (`AWG_JNI(nativePolicySetTransport)`) | 33 | Updates active transport (`wifi`/`cellular`/`other`) for L4 per-app firewall enforcement |
 | `nativeImportProfile(String, String)` (`AWG_JNI(nativeImportProfile)`) | 33 | Peer count or -1 on invalid input |
 | `nativeDecodeQrLuma(byte[], int, int, int)` (`AWG_JNI(nativeDecodeQrLuma)`) | 33 | Strided 8-bit Y-plane luma QR decode via C++ quirc (normal + inverted polarity), UTF-8 bytes or null |
 | `nativeDecodeQrRgba(byte[], int, int)` (`AWG_JNI(nativeDecodeQrRgba)`) | 33 | UTF-8 bytes or null |
@@ -309,11 +324,26 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `nativeResolverResolveWire(byte[])` (`AWG_JNI(nativeResolverResolveWire)`) | 33 | |
 | `nativeResolverShutdown()` (`AWG_JNI(nativeResolverShutdown)`) | 33 | |
 | `nativeResolverStatusJson()` (`AWG_JNI(nativeResolverStatusJson)`) | 33 | |
+| `nativeRuFeedPublishJson(String, String, String)` (`AWG_JNI(nativeRuFeedPublishJson)`) | 33 | Validates RU feed against all 8 gates, enforces merged >= 1000, atomically publishes and reloads live policy |
+| `nativeRuFeedRollbackJson(String, String, String)` (`AWG_JNI(nativeRuFeedRollbackJson)`) | 33 | Restores RU prefix table from backup when current SHA-256 matches `expectedSha256` and reapplies `direct-exceptions.conf` |
 | `nativeSelfHostedOp(String, long)` (`AWG_JNI(nativeSelfHostedOp)`) | 33 | Runs C++ Self-Hosted deployer/peer op over protected Go SSH |
 | `nativeSetProtectCallback(Object)` (`AWG_JNI(nativeSetProtectCallback)`) | 33 | |
 | `nativeSshExec(String, long)` (`AWG_JNI(nativeSshExec)`) | 33 | Executes protected SSH command via Go `awgbridge_ssh_exec` |
+| `nativeTetherDetectLeftoversJson(String, String, String, String, int, int)` (`AWG_JNI(nativeTetherDetectLeftoversJson)`) | 33 | Scans `ip rule` and `iptables` mangle/nat/filter output for `awg_tether_v1` leftovers |
+| `nativeTetherEvaluateJson(String, String, String, boolean, boolean, boolean, boolean, boolean)` (`AWG_JNI(nativeTetherEvaluateJson)`) | 33 | Evaluates `tether_mode` (`off`/`dns`/`full`), BPF offload risk, and lockdown matrix |
+| `nativeTetherRootPlanJson(String, String, String, int, int, int)` (`AWG_JNI(nativeTetherRootPlanJson)`) | 33 | Builds validated root `install` or `remove` commands for full-tier tethering |
 | `nativeTunnelStart(int, String, long, String)` (`AWG_JNI(nativeTunnelStart)`) | 33 | |
+| `nativeTunnelStartStandby(int, long)` (`AWG_JNI(nativeTunnelStartStandby)`) | 33 | Starts lockdown-safe in-process direct passthrough TUN bridge without AWG tunnel |
 | `nativeTunnelStop()` (`AWG_JNI(nativeTunnelStop)`) | 33 | |
+| `nativeParsePhase2ProfileJson(String)` (`AWG_JNI(nativeParsePhase2ProfileJson)`) | 33 | Parses `vless://`, `ss://`, `trojan://`, or Xray JSON outbound to canonical JSON |
+| `nativeParseSubscriptionPayloadJson(String, String)` (`AWG_JNI(nativeParseSubscriptionPayloadJson)`) | 33 | Validates HTTPS subscription URL and decodes subscription entries |
+| `nativeXraySelfTestJson(long)` (`AWG_JNI(nativeXraySelfTestJson)`) | 33 | Runs protected loopback VLESS/Reality, Shadowsocks AEAD, and Trojan TLS self-test |
+| `nativeDoubleVpnPlanJson(String, String, int, String, String)` (`AWG_JNI(nativeDoubleVpnPlanJson)`) | 33 | Plans 2-hop Double VPN inner MTU/MSS and dual-key isolation |
+| `nativeDoubleVpnSelfTestJson(long)` (`AWG_JNI(nativeDoubleVpnSelfTestJson)`) | 33 | Runs protected in-process 2-hop chained Double VPN self-test |
+| `nativeHttpsCaEnsureJson(String)` (`AWG_JNI(nativeHttpsCaEnsureJson)`) | 33 | Ensures or loads unique per-device `0600` HTTPS CA in `filesDir/https-ca` (never exports key) |
+| `nativeHttpsCaReset(String)` (`AWG_JNI(nativeHttpsCaReset)`) | 33 | Securely wipes and removes local device HTTPS CA key/cert and RAM leaf cache |
+| `nativeHttpsPolicyEvaluateJson(boolean, String, String, String)` (`AWG_JNI(nativeHttpsPolicyEvaluateJson)`) | 33 | Evaluates opt-in per-app HTTPS policy and built-in banking/pinned bypasses |
+| `nativeHttpsMitmSelfTestJson(String)` (`AWG_JNI(nativeHttpsMitmSelfTestJson)`) | 33 | Runs isolated loopback HTTPS MITM self-test (403 block, CSS inject, banking splice, bad-cert fail-closed) |
 
 ## NDK (C/C++)
 
@@ -340,6 +370,7 @@ entries still to be confirmed on the target unit (`<DEVICE_SERIAL>`) at M0-007.
 | `always_on_vpn_lockdown` | `Settings.Secure` |
 | `android:mock_location` | appops |
 | `animator_duration_scale` (`Settings.Global.ANIMATOR_DURATION_SCALE` / `getFloat`) | `Settings.Global` |
+| `tether_offload_disabled` (`Settings.Global.getInt`) | `Settings.Global` |
 | `ble_scan_always_enabled` | `Settings.Global` |
 | `private_dns_mode` | `Settings.Global` |
 | `transition_animation_scale` (`Settings.Global.TRANSITION_ANIMATION_SCALE` / `getFloat`) | `Settings.Global` |

@@ -30,6 +30,7 @@ public:
     bool add_ta_autr(std::string_view path) noexcept;
     bool add_ta_file(std::string_view path) noexcept;
     bool configure_from_text(std::string_view config_text, std::string_view state_dir) noexcept;
+    bool reconfigure_from_text(std::string_view config_text, std::string_view state_dir) noexcept;
     bool resolve_event(std::string_view qname, int rrtype, int rrclass, ResolveCallback cb) noexcept;
     bool flush_negative() noexcept;
     bool flush_infra_all() noexcept;

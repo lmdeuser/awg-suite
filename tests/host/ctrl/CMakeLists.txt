@@ -1,0 +1,4 @@
+add_executable(awg_ctrl_explain_test test_explain_audit.cpp)
+target_compile_features(awg_ctrl_explain_test PRIVATE cxx_std_20)
+target_link_libraries(awg_ctrl_explain_test PRIVATE awg_ctrl awg_policy GTest::gtest_main)
+add_test(NAME ctrl_explain_audit COMMAND awg_ctrl_explain_test)

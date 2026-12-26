@@ -61,10 +61,14 @@ if obj.get("setsocknetwork_rc") != 0:
     bad.append(f"setsocknetwork_rc={obj.get('setsocknetwork_rc')}")
 if not obj.get("active_net_handle"):
     bad.append("active_net_handle=0")
+if int(obj.get("owner_uid_self", -1)) <= 0:
+    bad.append(f"owner_uid_self={obj.get('owner_uid_self')}")
+elif int(obj.get("owner_uid_tun", -1)) != int(obj.get("owner_uid_self", -1)):
+    bad.append(f"owner_uid_tun={obj.get('owner_uid_tun')}!=self({obj.get('owner_uid_self')})")
 if bad:
     print(f"FAIL T_API_CONTRACTS ({trust}): {', '.join(bad)}")
     sys.exit(1)
-print(f"PASS T_API_CONTRACTS ({trust}): owner_uid_vpn={obj.get('owner_uid_vpn')} owner_uid_self={obj.get('owner_uid_self')} strongbox_unavail={obj.get('strongbox_unavailable')} cipher_ok={obj.get('cipher_roundtrip_ok')} ipc_ok={obj.get('ipc_roundtrip_ok')} net_handle={obj.get('active_net_handle')}")
+print(f"PASS T_API_CONTRACTS ({trust}): owner_uid_vpn={obj.get('owner_uid_vpn')} owner_uid_tun={obj.get('owner_uid_tun')} owner_uid_self={obj.get('owner_uid_self')} strongbox_unavail={obj.get('strongbox_unavailable')} cipher_ok={obj.get('cipher_roundtrip_ok')} ipc_ok={obj.get('ipc_roundtrip_ok')} net_handle={obj.get('active_net_handle')}")
 PY
 pkg_dump="$(adb_run shell dumpsys package "$PKG" | tr -d '\r')"
 printf '%s\n' "$pkg_dump" | grep -q 'AwgTileService' || {

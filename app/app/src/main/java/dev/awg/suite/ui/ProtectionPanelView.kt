@@ -18,6 +18,7 @@ import dev.awg.suite.R
 class ProtectionPanelView(context: Context) : ScrollView(context) {
     var onApplyFilter: ((ProtectionState) -> Unit)? = null
     var onApplyKillSwitch: ((Boolean) -> Unit)? = null
+    var onApplyHttpsFilter: ((Boolean) -> Unit)? = null
     var onFetchStats: (() -> String)? = null
     var onFetchDnsLog: (() -> String)? = null
     var onClearDnsLog: (() -> Unit)? = null
@@ -53,6 +54,11 @@ class ProtectionPanelView(context: Context) : ScrollView(context) {
         state = state.copy(killSwitch = checked)
         ProtectionStore.save(context, state)
         onApplyKillSwitch?.invoke(checked)
+    }
+    private val httpsSwitch = makeSwitch { checked ->
+        val cur = HttpsFilterStore.load(context)
+        HttpsFilterStore.save(context, cur.copy(enabled = checked))
+        onApplyHttpsFilter?.invoke(checked)
     }
 
     private val updateFiltersBtn = Button(context).apply {
@@ -104,6 +110,8 @@ class ProtectionPanelView(context: Context) : ScrollView(context) {
         root.addView(toggleCard(R.string.protection_toggle_adblock, R.string.protection_toggle_adblock_desc, adblockSwitch),
             LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(8f) })
         root.addView(toggleCard(R.string.protection_toggle_kill_switch, R.string.protection_toggle_kill_switch_desc, killSwitch),
+            LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(8f) })
+        root.addView(toggleCard(R.string.protection_toggle_https, R.string.protection_toggle_https_desc, httpsSwitch),
             LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(8f) })
 
         root.addView(updateFiltersBtn, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(12f) })
@@ -219,16 +227,19 @@ class ProtectionPanelView(context: Context) : ScrollView(context) {
         dnsSwitch.isChecked = state.dnsFilterEnabled
         adblockSwitch.isChecked = state.adblockEnabled
         killSwitch.isChecked = state.killSwitch
+        httpsSwitch.isChecked = false
         updatingUi = false
         renderStats(stats)
     }
 
     fun refresh() {
         state = ProtectionStore.load(context)
+        val httpsState = HttpsFilterStore.load(context)
         updatingUi = true
         dnsSwitch.isChecked = state.dnsFilterEnabled
         adblockSwitch.isChecked = state.adblockEnabled
         killSwitch.isChecked = state.killSwitch
+        httpsSwitch.isChecked = httpsState.enabled
         updatingUi = false
         refreshStatsOnly()
     }

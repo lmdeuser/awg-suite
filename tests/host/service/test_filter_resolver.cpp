@@ -399,4 +399,101 @@ TEST(MutablePolicyAndFilterRegressionTest, TunnelDotExemptUnicodeJsonDomainFlipC
     EXPECT_EQ(parsed.size(), 1000U);
     EXPECT_FALSE(awgcore::policy::contains_interval(parsed, 0xC0A80101U));
 }
+
+TEST(MutablePolicyAndFilterRegressionTest, ApplyPolicyFilesEndToEndCarvingIdnaAndAppSplit) {
+    MutablePolicyDecider policy;
+    EXPECT_FALSE(policy.has_app_rules());
+    policy.set_ru_intervals({{0xC6336400U, 0xC63364FFU}});  // 198.51.100.0/24
+
+    std::string err;
+    const bool ok = policy.apply_policy_files(
+        "default_mode = vpn\nru_bypass_enabled = true\nru_tld_bypass = true\nkill_switch = true\n",
+        "vpn 198.51.100.128/25\ndirect \xd0\xbf\xd1\x80\xd0\xb8\xd0\xbc\xd0\xb5\xd1\x80.\xd1\x80\xd1\x84\nvpn google.com\n",
+        "direct com.example.localapp\nvpn com.example.vpnapp\n",
+        "exclude",
+        "203.0.113.0/24, vpn 192.0.2.0/24",
+        /*tunnel_active=*/true,
+        /*horizon_trusted=*/false,
+        /*horizon_standby_home_gateway=*/false,
+        [](std::string_view pkg) -> std::optional<std::int32_t> {
+            if (pkg == "com.example.localapp") return 10501;
+            if (pkg == "com.example.vpnapp") return 10502;
+            return std::nullopt;
+        },
+        &err);
+    ASSERT_TRUE(ok) << err;
+    EXPECT_TRUE(policy.has_app_rules());
+
+    EXPECT_EQ(policy.decide({0xC6336405U, 443, Proto::Tcp, -1}).rule, "ru_bypass_v4");
+    EXPECT_EQ(policy.decide({0xC6336485U, 443, Proto::Tcp, -1}).rule, "vpn_override_v4");
+    EXPECT_EQ(policy.decide({0xCB007105U, 443, Proto::Tcp, -1}).rule, "profile_split_v4");
+    EXPECT_EQ(policy.decide({0xC0000205U, 443, Proto::Tcp, -1}).rule, "vpn_override_v4");
+    EXPECT_EQ(policy.decide({0x08080808U, 443, Proto::Tcp, 10501}).dir, Direction::Direct);
+    EXPECT_EQ(policy.decide({0x08080808U, 443, Proto::Tcp, 10501}).rule, "app_split");
+    EXPECT_EQ(policy.decide({0xC6336405U, 443, Proto::Tcp, 10502}).dir, Direction::Vpn);
+    EXPECT_EQ(policy.decide({0xC6336405U, 443, Proto::Tcp, 10502}).rule, "app_split");
+    EXPECT_TRUE(policy.should_resolve_direct("xn--e1afmkfd.xn--p1ai"));
+    EXPECT_FALSE(policy.should_resolve_direct("google.com"));
+
+    // P0-1 regression: applying only direct-exceptions.conf preserves kill_switch, DoH guard, apps, and RU TLD bypass.
+    policy.set_block_client_doh(true);
+    ASSERT_TRUE(policy.apply_policy_files(
+        "", "vpn extra.example.test\n", "", "ru-bypass", "",
+        true, false, false, nullptr, &err)) << err;
+    EXPECT_TRUE(policy.snapshot_rules().kill_switch);
+    EXPECT_TRUE(policy.snapshot_rules().ru_tld_bypass);
+    EXPECT_TRUE(policy.block_client_doh());
+    EXPECT_TRUE(policy.has_app_rules());
+
+    // P0-2 regression: trusted horizon local_zone routes direct & populates horizon_lan_dns.
+    policy.set_horizon_state(true, "lan", {"198.51.100.1"});
+    EXPECT_TRUE(policy.should_resolve_direct("nas.lan"));
+    const auto hdns = policy.decide({0xC6336401U, 53, Proto::Udp, -1});
+    EXPECT_EQ(hdns.dir, Direction::Direct);
+    EXPECT_EQ(hdns.rule, "horizon_lan_dns");
+    policy.set_horizon_state(false, "", {});
+    EXPECT_FALSE(policy.should_resolve_direct("nas.lan"));
+
+    // M7-001: L4 per-app Wi-Fi/LTE anti-tracking firewall + pause passthrough.
+    policy.set_firewall_rules({{10777, awgcore::policy::FirewallAction::Allow, true, false}});
+    policy.set_net_transport(awgcore::policy::NetTransport::Cellular);
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, 10777}).dir, Direction::Block);
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, 10777}).rule, "app_firewall_cellular_block");
+    const std::string exp_fw = policy.explain_json("93.184.216.34", 443, Proto::Tcp, 10777);
+    EXPECT_NE(exp_fw.find("\"direction\":\"block\""), std::string::npos) << exp_fw;
+    EXPECT_NE(exp_fw.find("\"rule\":\"app_firewall_cellular_block\""), std::string::npos) << exp_fw;
+    policy.set_net_transport(awgcore::policy::NetTransport::Wifi);
+    EXPECT_NE(policy.decide({0x5DB8D822U, 443, Proto::Tcp, 10777}).dir, Direction::Block);
+
+    policy.set_pause_passthrough(true);
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, -1}).dir, Direction::Direct);
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, -1}).rule, "pause_passthrough");
+    const std::string exp_pause = policy.explain_json("93.184.216.34", 443, Proto::Tcp, -1);
+    EXPECT_NE(exp_pause.find("\"direction\":\"direct\""), std::string::npos) << exp_pause;
+    EXPECT_NE(exp_pause.find("\"rule\":\"pause_passthrough\""), std::string::npos) << exp_pause;
+
+    // P1-4: action=vpn yields to pause_passthrough, while action=block still blocks during pause.
+    policy.set_firewall_rules({
+        {10778, awgcore::policy::FirewallAction::Vpn, true, true},
+        {10779, awgcore::policy::FirewallAction::Block, true, true},
+    });
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, 10778}).dir, Direction::Direct);
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, 10778}).rule, "pause_passthrough");
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, 10779}).dir, Direction::Block);
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, 10779}).rule, "app_firewall_block");
+    EXPECT_NE(policy.explain_json("93.184.216.34", 443, Proto::Tcp, 10778).find("\"rule\":\"pause_passthrough\""), std::string::npos);
+
+    // P0-1: monotonic pause deadline expires automatically in decide() and explain_json().
+    FakeClock clk;
+    clk.mono = 1000;
+    ASSERT_TRUE(policy.configure_from_json("{\"tunnel_active\":false,\"kill_switch\":true,\"default_vpn\":true}"));
+    policy.set_pause_until_mono_ms(5000, &clk);
+    EXPECT_TRUE(policy.is_pause_active());
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, -1}).rule, "pause_passthrough");
+    clk.mono = 5000;
+    EXPECT_FALSE(policy.is_pause_active());
+    EXPECT_EQ(policy.decide({0x5DB8D822U, 443, Proto::Tcp, -1}).rule, "kill_switch_block");
+    EXPECT_NE(policy.explain_json("93.184.216.34", 443, Proto::Tcp, -1).find("\"rule\":\"kill_switch_block\""), std::string::npos);
+    policy.set_pause_passthrough(false);
+}
 }  // namespace

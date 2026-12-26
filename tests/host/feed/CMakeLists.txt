@@ -1,0 +1,9 @@
+add_executable(awg_ru_feed_test test_ru_feed.cpp)
+target_compile_features(awg_ru_feed_test PRIVATE cxx_std_20)
+target_link_libraries(awg_ru_feed_test PRIVATE awg_feed awg_ports GTest::gtest_main)
+add_test(NAME feed_ru COMMAND awg_ru_feed_test)
+
+add_executable(awg_adblock_probe_test test_adblock_probe.cpp)
+target_compile_features(awg_adblock_probe_test PRIVATE cxx_std_20)
+target_link_libraries(awg_adblock_probe_test PRIVATE awg_feed awg_ports GTest::gtest_main)
+add_test(NAME feed_adblock_probe COMMAND awg_adblock_probe_test)

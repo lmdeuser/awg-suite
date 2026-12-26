@@ -4,7 +4,8 @@
 
 namespace awgcore::feed {
 namespace {
-constexpr std::size_t kMaxAdblockFeedBytes = 8U * 1024U * 1024U;
+constexpr std::size_t kMaxAdblockFeedBytes = 16U * 1024U * 1024U;
+constexpr std::size_t kMaxAdblockRules = 400000U;
 
 std::string_view trim_ascii(std::string_view sv) noexcept {
     while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r')) {
@@ -66,7 +67,7 @@ AdblockFeedValidation validate_adblock_feed(
         return out;
     }
     if (candidate.size() > kMaxAdblockFeedBytes) {
-        out.error = "feed exceeds 8 MiB limit";
+        out.error = "feed exceeds 16 MiB limit";
         return out;
     }
     std::size_t pos = 0;
@@ -110,6 +111,10 @@ AdblockFeedValidation validate_adblock_feed(
     }
     if (out.valid_rules < min_rules) {
         out.error = "valid rule count below minimum";
+        return out;
+    }
+    if (out.valid_rules > kMaxAdblockRules) {
+        out.error = "valid rule count exceeds 400000 limit";
         return out;
     }
     if (previous_valid_rules > 0) {

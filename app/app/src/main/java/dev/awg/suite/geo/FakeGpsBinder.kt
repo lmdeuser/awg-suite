@@ -17,8 +17,9 @@ class FakeGpsBinder(private val overlay: MockLocationOverlay) {
         place: GeoPlace,
         config: FakeGpsConfig,
         tzOffsetHours: Double? = null,
-        localeTag: String? = null
-    ): GeoBindResult = applyPlace(place, place.country, config, tzOffsetHours, localeTag)
+        localeTag: String? = null,
+        exitCountry: String = place.country,
+    ): GeoBindResult = applyPlace(place, exitCountry, config, tzOffsetHours, localeTag)
 
     fun bindForCountry(
         countryCode: String,
@@ -50,6 +51,20 @@ class FakeGpsBinder(private val overlay: MockLocationOverlay) {
         overlay.stop()
         lastResult = null
     }
+
+    fun startRoute(waypoints: List<RouteWaypoint>, speedMps: Double, loop: Boolean, config: FakeGpsConfig): Boolean {
+        if (!overlay.startRoute(waypoints, speedMps, loop, config)) return false
+        val first = waypoints.firstOrNull()
+        if (first != null) {
+            val place = GeoPlace("route-active", "Route", first.lat, first.lon, 15.0, 10.0, "")
+            val report = ConsistencyReport(ok = true, allowed = true, mode = config.mode, reasons = emptyList(), solarDeltaHours = 0.0)
+            lastResult = GeoBindResult(applied = true, place = place, report = report, reason = "route")
+        }
+        return true
+    }
+
+    fun isRouteActive(): Boolean = overlay.isRouteActive()
+    fun lastSample(): MockLocationSample? = overlay.lastSample()
 
     fun activeStatus(): GeoBindResult? {
         val current = lastResult ?: return null

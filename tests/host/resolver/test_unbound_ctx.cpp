@@ -93,4 +93,21 @@ TEST(UnboundCtxTest, ReentrantFlushInCallbackAndReadOnlyTaFile) {
     EXPECT_EQ(ctx.flush_count(), 1U);
     std::filesystem::remove_all(state_dir);
 }
+TEST(UnboundCtxTest, ReconfigureFromTextAppliesNewLocalZoneInPlace) {
+    EventLoop loop; ASSERT_TRUE(loop.ok() && loop.on_loop_thread());
+    const auto state_dir = std::filesystem::path("/var/tmp") / ("ubrcfg-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(state_dir);
+    UnboundEventContext ctx(loop, CacheProfile::Secondary256k512k, true, ProtectMode::TunnelLoopback);
+    ASSERT_TRUE(ctx.ok());
+    ASSERT_TRUE(ctx.configure_from_text("server:\n    local-zone: \"lan.\" always_nxdomain\n", state_dir.string()));
+    bool called = false; ResolveResult got;
+    EXPECT_TRUE(ctx.resolve_event("probe.lan.", 1, 1, [&](ResolveResult res) { called = true; got = std::move(res); }));
+    EXPECT_TRUE(called); ASSERT_GE(got.packet.size(), 12U); EXPECT_EQ(got.packet[3] & 0x0FU, 3U);
+
+    ASSERT_TRUE(ctx.reconfigure_from_text("server:\n    local-zone: \"sealed.test.\" always_nxdomain\n", state_dir.string()));
+    called = false; got = {};
+    EXPECT_TRUE(ctx.resolve_event("x.sealed.test.", 1, 1, [&](ResolveResult res) { called = true; got = std::move(res); }));
+    EXPECT_TRUE(called); ASSERT_GE(got.packet.size(), 12U); EXPECT_EQ(got.packet[3] & 0x0FU, 3U);
+    std::filesystem::remove_all(state_dir);
+}
 }  // namespace

@@ -105,7 +105,24 @@ struct TunBridge::Impl {
     std::mutex dispatch_mu;
     PostFn post_to_tun;
     PostFn post_to_listener;
+    UidResolverFn uid_resolver;
     std::vector<std::function<void()>> pending_cmds;
+
+    struct UidCacheEntry {
+        std::uint8_t proto{0};
+        std::uint32_t src_ip{0};
+        std::uint16_t src_port{0};
+        std::uint32_t dst_ip{0};
+        std::uint16_t dst_port{0};
+        std::int32_t uid{-1};
+        std::int64_t expires_ms{0};
+    };
+    static constexpr std::size_t kUidCacheCap = 256;
+    static constexpr std::int64_t kUidCacheTtlMs = 30000;
+    std::vector<UidCacheEntry> uid_cache;
+    std::size_t uid_cache_next{0};
+
+    std::int32_t lookup_flow_uid(const ParsedIpv4& p) noexcept;
 
     bool lwip_ready{false};
     netif direct_netif{};

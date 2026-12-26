@@ -18,6 +18,12 @@ struct TunnelProtectPort : ports::IProtectFd {
 
 using PostFn = std::function<bool(std::function<void()>)>;
 using MakeResolverFn = std::function<std::unique_ptr<ports::IAsyncResolver>(PostFn post_to_tun)>;
+using UidResolverFn = std::function<std::int32_t(
+    std::uint8_t proto,
+    std::uint32_t src_ip,
+    std::uint16_t src_port,
+    std::uint32_t dst_ip,
+    std::uint16_t dst_port)>;
 
 struct TunnelConfig {
     int tun_fd{-1};
@@ -28,13 +34,15 @@ struct TunnelConfig {
     std::uint16_t mtu{1280};
     std::uint32_t tun_ipv4_host{0x0AFF0002u};
     std::uint32_t dns_ipv4_host{0x0AFF0001u};
+    bool direct_standby{false};
 };
 
 int start_tunnel(const TunnelConfig& cfg,
                  std::unique_ptr<TunnelProtectPort> protect,
                  MakeResolverFn make_resolver,
                  PostFn post_to_resolver,
-                 std::shared_ptr<ports::IDecider> external_decider = nullptr) noexcept;
+                 std::shared_ptr<ports::IDecider> external_decider = nullptr,
+                 UidResolverFn uid_resolver = nullptr) noexcept;
 void stop_tunnel() noexcept;
 void on_tunnel_network_changed(std::uint64_t net_handle) noexcept;
 bool is_tunnel_active() noexcept;

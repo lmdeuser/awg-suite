@@ -49,6 +49,7 @@ class ApiContractProbe : BroadcastReceiver() {
                 val exclOk = vpn.getBoolean("exclude_route_ok", false)
                 val estOk = vpn.getBoolean("vpn_establish_ok", false)
                 val ownerUid = vpn.getInt("owner_uid_vpn", -1)
+                val ownerUidTun = vpn.getInt("owner_uid_tun", -1)
                 val selfUid = vpn.getInt("owner_uid_self", -1)
                 val ownerErr = sanitize(vpn.getString("owner_uid_err") ?: "")
                 val ok = fgsOk && prepNull && (exclOk || Build.VERSION.SDK_INT < 33) && estOk && loc[0] && loc[1] && loc[2] && ks[1] && ks[2] && ipcOk && tileOk && sockRc == 0
@@ -56,7 +57,7 @@ class ApiContractProbe : BroadcastReceiver() {
                 val json = "{\"ok\":$ok,\"trust\":\"${sanitize(trustLabel)}\"," +
                     "\"fgs_special_use_ok\":$fgsOk,\"vpn_prepare_null\":$prepNull," +
                     "\"exclude_route_ok\":$exclOk,\"vpn_establish_ok\":$estOk," +
-                    "\"owner_uid_vpn\":$ownerUid,\"owner_uid_self\":$selfUid,\"owner_uid_err\":\"$ownerErr\"," +
+                    "\"owner_uid_vpn\":$ownerUid,\"owner_uid_tun\":$ownerUidTun,\"owner_uid_self\":$selfUid,\"owner_uid_err\":\"$ownerErr\"," +
                     "\"location_extras_ok\":${loc[0]},\"provider_properties_ok\":${loc[1]},\"mock_location_ok\":${loc[2]}," +
                     "\"strongbox_unavailable\":${ks[0]},\"tee_fallback_ok\":${ks[1]},\"cipher_roundtrip_ok\":${ks[2]}," +
                     "\"ipc_roundtrip_ok\":$ipcOk,\"tile_service_ok\":$tileOk,\"active_net_handle\":$netHandle,\"setsocknetwork_rc\":$sockRc}"

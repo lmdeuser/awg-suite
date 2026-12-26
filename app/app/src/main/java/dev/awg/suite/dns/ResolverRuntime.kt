@@ -88,12 +88,13 @@ object ResolverRuntime {
 
     fun stop(backend: ResolverBackend = JniResolverBackend) { backend.resolverShutdown(); synchronized(this) { snap = StatusSnapshot() } }
 
-    fun currentCtrlStatus(): CtrlStatus {
+    fun currentCtrlStatus(context: android.content.Context? = null): CtrlStatus {
         val s = snapshot()
-        if (!s.initialized && !s.tunnelActive) return CtrlStatus.defaultStatus()
+        val tetherLabel = dev.awg.suite.tether.TetherRuntime.currentStatusLabel(context)
+        if (!s.initialized && !s.tunnelActive) return CtrlStatus.defaultStatus().copy(tether = tetherLabel)
         return CtrlStatus.defaultStatus().copy(
             tunnelActive = s.tunnelActive, vpnPathState = if (s.tunnelActive) VpnPathState.IN_PATH else VpnPathState.DOWN,
-            pinning = s.pinning, dnssec = s.dnssec,
+            pinning = s.pinning, dnssec = s.dnssec, tether = tetherLabel,
         )
     }
 

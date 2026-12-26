@@ -142,11 +142,12 @@ class MockLocationOverlay(
     @Volatile private var latest: MockLocationSample? = null
     private var rng = Random(seed)
     private var offsetX = 0.0; private var offsetY = 0.0; private var generation = 0L
+    @Volatile private var routePlayer: RoutePlayer? = null
 
     fun start(place: GeoPlace, config: FakeGpsConfig): Boolean = synchronized(lock) {
         if (active) stop()
         generation++
-        offsetX = 0.0; offsetY = 0.0; rng = Random(seed)
+        offsetX = 0.0; offsetY = 0.0; rng = Random(seed); routePlayer = null
         if (!port.registerAll()) {
             active = false; this.place = null; this.latest = null
             return false
@@ -162,30 +163,64 @@ class MockLocationOverlay(
         true
     }
 
+    fun startRoute(
+        waypoints: List<RouteWaypoint>,
+        speedMps: Double,
+        loop: Boolean,
+        config: FakeGpsConfig,
+    ): Boolean = synchronized(lock) {
+        if (waypoints.isEmpty()) return false
+        if (active) stop()
+        generation++
+        offsetX = 0.0; offsetY = 0.0; rng = Random(seed)
+        if (!port.registerAll()) {
+            active = false; this.place = null; this.latest = null; routePlayer = null
+            return false
+        }
+        val first = waypoints[0]
+        val anchor = GeoPlace("route", "Route", first.lat, first.lon, first.altitude, 8.0, "XX")
+        val player = RoutePlayer(waypoints, speedMps, loop, orthoJitterMeters = minOf(3.0, config.jitterRadiusMeters), seed = seed)
+        this.place = anchor; this.config = config; this.routePlayer = player; active = true
+        val step = player.advance(0.0)
+        val initial = buildRouteSample(step, anchor.accuracy)
+        latest = initial
+        if (!pushAll(initial)) {
+            stop()
+            return false
+        }
+        scheduleNext(generation)
+        true
+    }
+
     fun tickOnce() {
         synchronized(lock) {
             val p = place
             if (!active || p == null) return
-            val radius = config.jitterRadiusMeters.coerceAtLeast(0.0)
-            var nextX = 0.0; var nextY = 0.0; var moved = 0.0
-            if (radius > 0.0) {
-                val step = rng.nextDouble() * minOf(1.4, radius)
-                val theta = rng.nextDouble() * 2.0 * PI
-                nextX = offsetX + step * cos(theta); nextY = offsetY + step * sin(theta)
-                val dist = hypot(nextX, nextY)
-                if (dist > radius * 0.99) {
-                    val scale = (radius * 0.99) / dist
-                    nextX *= scale; nextY *= scale
-                }
-                moved = hypot(nextX - offsetX, nextY - offsetY)
-            }
             val dtSec = (1.0 / config.updateHz.coerceAtLeast(0.05)).coerceAtLeast(0.1)
-            val speed = if (radius > 0.0) (moved / dtSec).toFloat().coerceIn(0f, 1.4f) else 0f
-            val bearing = if (moved > 1e-6) {
-                ((Math.toDegrees(atan2(nextX - offsetX, nextY - offsetY)) + 360.0) % 360.0).toFloat()
-            } else latest?.bearing ?: 0f
-            offsetX = nextX; offsetY = nextY
-            val sample = buildSample(p, nextX, nextY, speed, bearing)
+            val rp = routePlayer
+            val sample = if (rp != null) {
+                buildRouteSample(rp.advance(dtSec), p.accuracy)
+            } else {
+                val radius = config.jitterRadiusMeters.coerceAtLeast(0.0)
+                var nextX = 0.0; var nextY = 0.0; var moved = 0.0
+                if (radius > 0.0) {
+                    val step = rng.nextDouble() * minOf(1.4, radius)
+                    val theta = rng.nextDouble() * 2.0 * PI
+                    nextX = offsetX + step * cos(theta); nextY = offsetY + step * sin(theta)
+                    val dist = hypot(nextX, nextY)
+                    if (dist > radius * 0.99) {
+                        val scale = (radius * 0.99) / dist
+                        nextX *= scale; nextY *= scale
+                    }
+                    moved = hypot(nextX - offsetX, nextY - offsetY)
+                }
+                val speed = if (radius > 0.0) (moved / dtSec).toFloat().coerceIn(0f, 1.4f) else 0f
+                val bearing = if (moved > 1e-6) {
+                    ((Math.toDegrees(atan2(nextX - offsetX, nextY - offsetY)) + 360.0) % 360.0).toFloat()
+                } else latest?.bearing ?: 0f
+                offsetX = nextX; offsetY = nextY
+                buildSample(p, nextX, nextY, speed, bearing)
+            }
             latest = sample
             if (!pushAll(sample)) {
                 stop()
@@ -200,14 +235,23 @@ class MockLocationOverlay(
             generation++
             cancelPending?.invoke()
             val wasActive = active
-            active = false; place = null; latest = null; offsetX = 0.0; offsetY = 0.0
+            active = false; place = null; latest = null; routePlayer = null; offsetX = 0.0; offsetY = 0.0
             if (wasActive) port.unregisterAll()
         }
     }
 
     fun isActive(): Boolean = active
+    fun isRouteActive(): Boolean = active && routePlayer != null
     fun currentPlace(): GeoPlace? = place
     fun lastSample(): MockLocationSample? = latest
+
+    private fun buildRouteSample(step: RouteStepSample, baseAcc: Double): MockLocationSample {
+        val sats = 6 + rng.nextInt(4)
+        val meanCn0 = 28f + rng.nextFloat() * 8f
+        val maxCn0 = meanCn0 + 4f + rng.nextFloat() * 6f
+        val acc = (baseAcc.toFloat() + (rng.nextFloat() - 0.5f) * 2f).coerceIn(5f, 15f)
+        return MockLocationSample(step.lat, step.lon, step.altitude, acc, step.speedMps, step.bearingDeg, sats, meanCn0, maxCn0)
+    }
 
     private fun buildSample(p: GeoPlace, dx: Double, dy: Double, speed: Float, bearing: Float): MockLocationSample {
         val lat = (p.lat + dy / 111320.0).coerceIn(-90.0, 90.0)

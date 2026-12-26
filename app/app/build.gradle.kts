@@ -7,6 +7,7 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import java.io.File
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -34,7 +35,16 @@ val awgRootSuffix = when {
 }
 val asanJniLibsDir = layout.buildDirectory.dir("generated/asanJniLibs")
 val asanResDir = layout.buildDirectory.dir("generated/asanResources")
-val awgGatewayConfigPath = (findProperty("AWG_GATEWAY_CONFIG")?.toString() ?: System.getenv("AWG_GATEWAY_CONFIG") ?: "").trim()
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.isFile) localPropsFile.inputStream().use { load(it) }
+}
+val awgGatewayConfigPath = (
+    findProperty("AWG_GATEWAY_CONFIG")?.toString()
+        ?: System.getenv("AWG_GATEWAY_CONFIG")
+        ?: localProps.getProperty("AWG_GATEWAY_CONFIG")
+        ?: ""
+).trim()
 
 abstract class PrepareGatewayBootstrapAssetTask : DefaultTask() {
     @get:Input
@@ -222,7 +232,11 @@ val copyAsanRuntime = tasks.register("copyAsanRuntime") {
 }
 
 tasks.configureEach {
-    if (name.startsWith("merge") && name.contains("Asan") && (name.endsWith("JniLibFolders") || name.endsWith("JavaResource"))) {
+    if (name.contains("Asan") && (
+            (name.startsWith("merge") && (name.endsWith("JniLibFolders") || name.endsWith("JavaResource"))) ||
+            name.endsWith("JavaRes")
+        )
+    ) {
         dependsOn(copyAsanRuntime)
     }
 }

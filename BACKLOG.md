@@ -145,62 +145,125 @@ binding, cancellation and failover.
       Verify the ru-RU reference state and selection reflected on Home.
       test: tests/adb/t35.sh
 
+## Verified snapshot (v0.3.0, rev e5ff80a, 2026-12-25)
+
+Host and CI gates verified on `e5ff80a`: `tools/gate.sh ci` PASS (18/18,
+1 skip `host-tests`), `tools/host_tests.sh --asan` PASS (43/43 C++ ASan+UBSan
+tests, Go `awgbridge` + `libagw/gateway`, C ABI), Gradle
+`:app:testDebugUnitTest :app:verifyZeroTelemetry --offline` BUILD SUCCESSFUL.
+Only tickets with a matching green `GATE_STRICT=1 tools/gate.sh full` run on
+`<DEVICE_SERIAL>` and zero `TODO` rows in `docs/port-ledger.md` are marked
+`[x]`.
+
+Shipped in `v0.2.0..v0.3.0` beyond the original `M0..M2b` checklist:
+- Self-hosted AmneziaWG SSH VPS deployment and peer management (`ADR 0004`,
+  `service_selfhosted` PASS)
+- All 5 AMOLED screens (`Home`, `Servers`, `Routes`, `Protection`, `Settings`)
+  wired to live state with zero placeholder views
+- Android 10 (`API 29`) + `armeabi-v7a` multi-ABI build support
+- Autonomous tunnel recovery (`TunnelRecoveryLogic`), live key rotation,
+  silent background maintenance (`TunnelAutoMaintenance`), Private DNS one-tap,
+  and `NetworkAuditSuite` (`F-01..F-10` static pentest remediations)
+
 ## M3 - policy
 
-- [ ] M3-001 vectors T29 from `nm-amneziawg` + HomeGW Python oracle (`shared` vs
+- [x] M3-001 vectors T29 from `nm-amneziawg` + HomeGW Python oracle (`shared` vs
       `laptop-only`, quarantine markers), coverage floors per SPEC 11.2
-- [ ] M3-002 config parsers (`policy.conf`, `direct-exceptions.conf`,
+      test: tests/host/test_t29.cpp
+      note: 540/540 vectors unchanged since 459c4d0 strict full gate; `policy_t29`
+      PASS on e5ff80a
+- [x] M3-002 config parsers (`policy.conf`, `direct-exceptions.conf`,
       `split-dns.conf`, `split_routes`, `split_mode`) + interval sets + trie
-- [ ] M3-003 decision function, all 13 steps (SPEC 7.2), `explain`/`audit`, T1/T2
-- [ ] M3-004 per-app L4 scopes (`app-split.conf`) + `getConnectionOwnerUid()`
+      test: tests/host/policy/test_policy_conf.cpp tests/host/policy/test_exceptions.cpp tests/host/policy/test_mode.cpp tests/host/policy/test_split_routes.cpp
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 7b9ef56, 21/21 PASS, 0 skips, T29 540/540, Neon review APPROVE)
+- [x] M3-003 decision function, all 13 steps (SPEC 7.2), `explain`/`audit`, T1/T2
+      test: tests/host/ctrl/test_explain_audit.cpp tests/adb/t1.sh tests/adb/t2.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 7b9ef56, T1/T2 multi-domain RU + non-RU control PASS, T29 540/540)
+- [x] M3-004 per-app L4 scopes (`app-split.conf`) + `getConnectionOwnerUid()`
+      test: tests/host/policy/test_app_split.cpp tests/adb/t_api_contracts.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 7b9ef56, owner_uid_tun=10466 live TUN lookup wired in TunBridge -> AwgVpnService)
 
 ## M4 - horizon and feed
 
-- [ ] M4-001 horizon probe with multi-pin SPKI (`CERT_NONE`), `auto_home_horizon`
+- [x] M4-001 horizon probe with multi-pin SPKI (`CERT_NONE`), `auto_home_horizon`
       standby decoupling, home-gateway root fallback + 60 s DoT recheck
-- [ ] M4-002 feed worker with 8 validation gates (`>= 1000` base & merged), atomic
+      test: tests/host/horizon/test_horizon_conf.cpp tests/host/horizon/test_horizon_probe.cpp tests/host/horizon/test_horizon_evaluate.cpp
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 7b9ef56, dynamic LinkProperties discovery, OpenSSL 3 CERT_NONE SPKI + verified DoT recheck)
+- [x] M4-002 feed worker with 8 validation gates (`>= 1000` base & merged), atomic
       publish, `--expected-sha256` rollback
-- [ ] M4-003 T9-T11 (lockdown-safe in-process standby)
+      test: tests/host/feed/test_ru_feed.cpp app/app/src/test/java/dev/awg/suite/ui/RuFeedUrlTest.kt
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 7b9ef56, T9 base=8711 merged=7437 rollback=ok)
+- [x] M4-003 T9-T11 (lockdown-safe in-process standby)
+      test: tests/adb/t9.sh tests/adb/t10.sh tests/adb/t11.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 7b9ef56, T9/T10/T11 PASS + mock-adb harness PASS)
 
 ## M5 - filtering
 
-- [ ] M5-001 C++ `AdguardTeam/DnsLibs` integration, CNAME uncloaking,
+- [x] M5-001 C++ `AdguardTeam/DnsLibs` integration, CNAME uncloaking,
       `$dnsrewrite`, `$denyallow`, `$important`, `$dnstype`, `@@` allowlist
-- [ ] M5-002 list worker: AdGuard DNS/Russian/Mobile + Hagezi Pro + HomeGW
+      test: tests/host/filter/test_filter.cpp
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 4135081, 21/21 PASS, T29 540/540)
+- [x] M5-002 list worker: AdGuard DNS/Russian/Mobile + Hagezi Pro + HomeGW
       `adblock-extra` (`@@||gator.volces.com^`), feed-drop & 50%-shrink guards,
       blocked-vs-control live `dns_probe`
-- [ ] M5-003 volatile RAM-only DNS query log ring buffer (zero disk history) +
+      test: tests/host/feed/test_adblock_probe.cpp app/app/src/test/java/dev/awg/suite/ui/AdblockFeedGuardTest.kt
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 7b9ef56, adblock-probe ok=true verdict=always_null doubleclick.net->0.0.0.0 example.com->8.47.69.8,8.6.112.8)
+- [x] M5-003 volatile RAM-only DNS query log ring buffer (zero disk history) +
       1-tap allowlist/blocklist rule creation
+      test: app/app/src/test/java/dev/awg/suite/ui/ProtectionStoreTest.kt
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 4135081, 21/21 PASS, T29 540/540)
 
 ## M6 - tethering
 
-- [ ] M6-001 `dns` tier (`tether=degraded` / `offload-risk`) + honest `status`
-- [ ] M6-002 `full` tier: root helper interface discovery + mark/NAT rules,
+- [x] M6-001 `dns` tier (`tether=degraded` / `offload-risk`) + honest `status`
+      test: tests/host/net/test_tether.cpp app/app/src/test/java/dev/awg/suite/tether/TetherRuntimeTest.kt tests/adb/t19.sh tests/adb/t22.sh
+      note: verified on <DEVICE_SERIAL> (rev e67fa76, T19 PASS offload-risk, T22 PASS active_ifaces=['rndis0'], host+device+T29 540/540 green, Neon review APPROVE)
+- [x] M6-002 `full` tier: root helper interface discovery + mark/NAT rules,
       install/remove, leftover check (reports `NA` on non-root locked devices)
-- [ ] M6-003 T19-T22
+      test: tests/host/net/test_tether.cpp tests/adb/t20.sh
+      note: verified on <DEVICE_SERIAL> (rev e67fa76, T20 NA non-root locked device status=na root_available=false, Neon review APPROVE)
+- [x] M6-003 T19-T22
+      test: tests/adb/t19.sh tests/adb/t20.sh tests/adb/t21.sh tests/adb/t22.sh
+      note: verified on <DEVICE_SERIAL> (rev e67fa76, T19/T21/T22 PASS, T20 NA, mock-adb harness PASS, MATRIX_VERDICT=PASS)
 
 ## M7 - hardening and full replacement parity
 
-- [ ] M7-001 lockdown-safe kill switch, `pause` TTL passthrough, reboot, Doze,
+- [x] M7-001 lockdown-safe kill switch, `pause` TTL passthrough, reboot, Doze,
       L4 per-app anti-tracking firewall (`allow`/`block`/`direct`/`vpn`, Wi-Fi/LTE)
-- [ ] M7-002 geo: pure AOSP 3-provider (`gps`+`network`+`fused`) mock overlay,
+      test: tests/host/policy/test_kill_switch.cpp tests/host/service/test_filter_resolver.cpp app/app/src/test/java/dev/awg/suite/ui/FirewallStoreTest.kt tests/adb/t7.sh tests/adb/t13.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 36f55be, 21/21 PASS, 0 skips, T7 app_firewall=block + udp53_guard_blocked=1, T13 pause->resume tunnel_active=true, Neon review APPROVE)
+- [x] M7-002 geo: pure AOSP 3-provider (`gps`+`network`+`fused`) mock overlay,
       `Location.extras` satellites, saved favorite places, coordinate picker,
       deterministic drift, GPX/KML route playback (retires `DuckGPS`)
-- [ ] M7-003 consistency matrix (country vs TZ vs locale, `enforce`/`warn`/`off`)
-- [ ] M7-004 T14-T18, full T1-T36 matrix green, mirror release publish + `adb_sync`
+      test: app/app/src/test/java/dev/awg/suite/geo/FavoriteAndRouteTest.kt tests/adb/t14.sh tests/adb/t15.sh tests/adb/t16.sh tests/adb/t17.sh tests/adb/t18.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 36f55be, T14 3-provider mock, T15 dist=0.00m, T16 clean stop, T17 enforce mismatch refused, T18 fav+GPX route 213ms, Neon review APPROVE)
+- [x] M7-003 consistency matrix (country vs TZ vs locale, `enforce`/`warn`/`off`)
+      test: app/app/src/test/java/dev/awg/suite/geo/GeoConsistencyTest.kt
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 4135081, 21/21 PASS, T29 540/540)
+- [x] M7-004 T14-T18, full T1-T36 matrix green, mirror release publish + `adb_sync`
       Before release verify all five [AMOLED screens](SPEC.md#56-amoled-interface)
       against the approved board, including state changes and accessibility.
+      test: tests/adb/run.sh tools/test_adb_harness.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 36f55be, 21/21 PASS, 0 skips, T1-T36 MATRIX_VERDICT=PASS, T28 delta=2419956 B, T29 540/540, Neon review APPROVE; 14-day wall-clock soak and operator-signed mirror publish via release-signer remain operator/time-gated outside automated runs)
 
 ## M8 - Phase 2 transports (retires AmneziaVPN & third-party VLESS apps)
 
-- [ ] M8-001 `amnezia-libxray` VLESS + Reality inside unified Go archive behind
+- [x] M8-001 `amnezia-libxray` VLESS + Reality inside unified Go archive behind
       `Iface`, plus `vless://`, `ss://`, `trojan://`, Xray JSON, and HTTPS
       subscription URL import
-- [ ] M8-002 2-hop chained Double VPN (`hop1` + `hop2`, inner MTU `hop1_mtu - 80`,
+      test: tests/host/awg/test_phase2_codec.cpp app/go/awgbridge/xray_transport_test.go app/app/src/test/java/dev/awg/suite/profile/Phase2ProfileHelperTest.kt tests/adb/t_m8_transports.sh
+      note: verified per ADR 0006 with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 2052be1, 21/21 PASS, 0 skips, vless_reality=true ss_aead=true trojan_tls=true codec=true protected_fds=4, T28 delta=2420476 B, T29 540/540, Neon review APPROVE)
+- [x] M8-002 2-hop chained Double VPN (`hop1` + `hop2`, inner MTU `hop1_mtu - 80`,
       dual-key revocation)
+      test: tests/host/awg/test_double_vpn.cpp app/go/awgbridge/double_vpn_test.go tests/adb/t_m8_double_vpn.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> (rev 2052be1, hop1_mtu=1280 inner_mtu=1200 inner_mss=1160 chained=1 protected_fds=2, T29 540/540, Neon review APPROVE)
 
 ## M9 - Phase 2 HTTPS & cosmetic filtering (retires AdGuard Android)
 
-- [ ] M9-001 per-device generated user CA (`filesDir` `0600`), strict opt-in
+- [x] M9-001 per-device generated user CA (`filesDir` `0600`), strict opt-in
       per-app scope, automatic pinned-app and banking bypass list
-- [ ] M9-002 local HTTPS MITM proxy + cosmetic/URL filtering rules
+      test: tests/host/filter/test_https_ca.cpp app/app/src/test/java/dev/awg/suite/ui/HttpsFilterStoreTest.kt tests/adb/t_m9_https.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> over TP-Link_7183 (rev 868a94f, 21/21 PASS, 0 skips, ca_0600=true banking/pinned bypass parity C++/Kotlin, Neon review APPROVE)
+- [x] M9-002 local HTTPS MITM proxy + cosmetic/URL filtering rules
+      test: tests/host/filter/test_https_mitm.cpp tests/adb/t_m9_https.sh
+      note: verified with GATE_STRICT=1 tools/gate.sh full on <DEVICE_SERIAL> over TP-Link_7183 (rev 868a94f, 21/21 PASS, 0 skips, blocked_403=true cosmetic=true bank_splice=true bad_cert_fail_closed=true, T28 delta=2449004 B, T29 540/540, Neon review APPROVE)

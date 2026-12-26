@@ -323,7 +323,17 @@ class UiFlowCoordinator(
             }
         }
         routesView.onProbeHorizon = {
-            bgExec.execute { val t = runCatching { AwgCoreBridge.nativeHorizonProbe(-1, resolveNetHandle(), false) }.getOrDefault(false); main.post { routesView.setHorizonTrusted(t) } }
+            bgExec.execute {
+                val resJson = runCatching {
+                    dev.awg.suite.horizon.HorizonRuntime.evaluateLive(
+                        activity,
+                        autoHomeHorizon = true,
+                        physicalNetHandle = resolveNetHandle(),
+                    )
+                }.getOrDefault("{}")
+                val t = dev.awg.suite.horizon.HorizonRuntime.isTrustedJson(resJson)
+                main.post { routesView.setHorizonTrusted(t) }
+            }
             RoutesStore.load(activity).horizonTrusted
         }
     }
@@ -343,6 +353,21 @@ class UiFlowCoordinator(
                 activity.startForegroundService(Intent(activity, AwgVpnService::class.java).apply {
                     action = AwgVpnService.ACTION_KILL_SWITCH_CHANGED
                 })
+            }
+        }
+        protectionView.onApplyHttpsFilter = { enabled ->
+            bgExec.execute {
+                val dir = HttpsFilterStore.caDir(activity).absolutePath
+                val cur = HttpsFilterStore.load(activity)
+                if (enabled) {
+                    val status = HttpsFilterStore.parseCaStatusJson(
+                        runCatching { AwgCoreBridge.nativeHttpsCaEnsureJson(dir) }.getOrDefault("{}"),
+                    )
+                    HttpsFilterStore.save(activity, cur.copy(enabled = status.ok, caFingerprint = status.fingerprintSha256))
+                    if (!status.ok) main.post { protectionView.refresh() }
+                } else {
+                    HttpsFilterStore.save(activity, cur.copy(enabled = false))
+                }
             }
         }
         protectionView.onFetchStats = { runCatching { AwgCoreBridge.nativeFilterStatsJson() }.getOrDefault("{}") }

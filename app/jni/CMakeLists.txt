@@ -93,7 +93,7 @@ add_library(awgcore_jni STATIC awgcore_jni.cpp tunnel_runtime.cpp)
 add_dependencies(awgcore_jni awgbridge_gen)
 awg_apply_core_flags(awgcore_jni)
 target_include_directories(awgcore_jni PRIVATE "${AWG_GO_OUT_DIR}")
-target_link_libraries(awgcore_jni PRIVATE awg_service awg_filter awg_feed awg_horizon awg_awg awg_netstack awg_net awg_policy awg_gateway awg_resolver awg_ports)
+target_link_libraries(awgcore_jni PRIVATE awg_ctrl awg_service awg_filter awg_feed awg_horizon awg_awg awg_netstack awg_net awg_policy awg_gateway awg_resolver awg_ports)
 if(AWG_ENABLE_RESOLVER)
     target_compile_definitions(awgcore_jni PRIVATE AWG_HAS_RESOLVER=1)
     target_link_libraries(awgcore_jni PRIVATE awg_bootstrap awg_resolver awg_ports)
@@ -124,9 +124,9 @@ else()
     set(AWG_RESOLVER_EXTLIBS "$<TARGET_FILE:awg_resolver>")
 endif()
 
-add_dependencies(awgcore awg_service awg_filter awg_feed awg_horizon awg_policy awg_gateway awg_resolver)
-set_property(TARGET awgcore APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:awg_service>" "$<TARGET_FILE:awg_filter>" "$<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION>" "$<TARGET_FILE:awg_feed>" "$<TARGET_FILE:awg_horizon>" "$<TARGET_FILE:awg_policy>" "$<TARGET_FILE:awg_gateway>" "$<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION>")
-set(AWG_EXTLDFLAGS "-Wl,-soname,libawgcore.so ${AWG_SAN_FLAG} -static-libstdc++ -Wl,--whole-archive $<TARGET_FILE:awgcore_jni> -Wl,--no-whole-archive $<TARGET_FILE:awg_service> $<TARGET_FILE:awg_filter> $<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION> $<TARGET_FILE:awg_feed> $<TARGET_FILE:awg_horizon> $<TARGET_FILE:awg_policy> $<TARGET_FILE:awg_gateway> $<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION> $<TARGET_FILE:awg_awg> $<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION> -lz -lm $<TARGET_FILE:awg_netstack> $<TARGET_FILE:awg_net> $<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION> ${AWG_RESOLVER_EXTLIBS} ${ANDROID_LOG_LIB} ${ANDROID_SYS_LIB} -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now ${AWG_PAGE_LDFLAG}")
+add_dependencies(awgcore awg_ctrl awg_service awg_filter awg_feed awg_horizon awg_policy awg_gateway awg_resolver)
+set_property(TARGET awgcore APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:awg_ctrl>" "$<TARGET_FILE:awg_service>" "$<TARGET_FILE:awg_filter>" "$<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION>" "$<TARGET_FILE:awg_feed>" "$<TARGET_FILE:awg_horizon>" "$<TARGET_FILE:awg_policy>" "$<TARGET_FILE:awg_gateway>" "$<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION>" "$<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION>")
+set(AWG_EXTLDFLAGS "-Wl,-soname,libawgcore.so ${AWG_SAN_FLAG} -static-libstdc++ -Wl,--whole-archive $<TARGET_FILE:awgcore_jni> -Wl,--no-whole-archive $<TARGET_FILE:awg_ctrl> $<TARGET_FILE:awg_service> $<TARGET_FILE:awg_filter> $<TARGET_PROPERTY:awg::dnsfilter,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ag_common,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::tldregistry,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::ldns,IMPORTED_LOCATION> $<TARGET_PROPERTY:awg::pcre2,IMPORTED_LOCATION> $<TARGET_FILE:awg_feed> $<TARGET_FILE:awg_horizon> $<TARGET_FILE:awg_policy> $<TARGET_FILE:awg_gateway> $<TARGET_PROPERTY:awg::sodium,IMPORTED_LOCATION> $<TARGET_FILE:awg_awg> $<TARGET_PROPERTY:awg::quirc,IMPORTED_LOCATION> -lz -lm $<TARGET_FILE:awg_netstack> $<TARGET_FILE:awg_net> $<TARGET_PROPERTY:awg::lwip,IMPORTED_LOCATION> ${AWG_RESOLVER_EXTLIBS} ${ANDROID_LOG_LIB} ${ANDROID_SYS_LIB} -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now ${AWG_PAGE_LDFLAG}")
 add_custom_command(
     TARGET awgcore POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${AWG_GOTMPDIR}" "${AWG_GOCACHE}" "${AWG_GOPATH}"

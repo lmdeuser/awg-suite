@@ -241,6 +241,9 @@ def run_contract_checks() -> list[str]:
             errors.append('AwgCtrlReceiver.kt missing AWGCTRL Log.i call')
         if "dev.awg.suite.ctrl" not in rtxt:
             errors.append("AwgCtrlReceiver.kt missing dev.awg.suite.ctrl action constant")
+        for cname, cval in (("CMD_EXPLAIN", "explain"), ("CMD_AUDIT", "audit")):
+            if not re.search(rf'\b{cname}\s*=\s*"{re.escape(cval)}"', rtxt):
+                errors.append(f'AwgCtrlReceiver.kt missing {cname} = "{cval}"')
         errors.extend(check_ctrl_receiver_sub_commands(rtxt))
 
     errors.extend(check_built_apks())

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -130,6 +131,7 @@ MutablePolicyDecider::MutablePolicyDecider(policy::Rules rules) noexcept
       engine_(std::make_shared<const policy::PolicyEngine>(rules_)) {}
 void MutablePolicyDecider::update_rules(policy::Rules rules) {
     std::lock_guard<std::mutex> l(mtx_);
+    ru_bypass_enabled_ = rules.ru_tld_bypass;
     if (rules.ru_tld_bypass && rules.direct_intervals.empty() && !ru_intervals_.empty()) {
         rules.direct_intervals = ru_intervals_;
     }
@@ -243,6 +245,44 @@ void MutablePolicyDecider::set_block_client_doh(bool enabled) noexcept {
     std::lock_guard<std::mutex> lock(mtx_);
     block_client_doh_ = enabled;
 }
+void MutablePolicyDecider::set_pause_passthrough(bool enabled) noexcept {
+    std::lock_guard<std::mutex> lock(mtx_);
+    pause_clock_ = nullptr;
+    pause_until_mono_ms_ = enabled ? std::numeric_limits<std::int64_t>::max() : 0;
+}
+void MutablePolicyDecider::set_pause_until_mono_ms(std::int64_t deadline_mono_ms, const ports::IClock* clock) noexcept {
+    std::lock_guard<std::mutex> lock(mtx_);
+    pause_clock_ = clock;
+    pause_until_mono_ms_ = deadline_mono_ms > 0 ? deadline_mono_ms : 0;
+}
+bool MutablePolicyDecider::is_pause_active() const noexcept {
+    std::int64_t deadline = 0;
+    const ports::IClock* clk = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        deadline = pause_until_mono_ms_;
+        clk = pause_clock_;
+    }
+    if (deadline <= 0) return false;
+    if (deadline == std::numeric_limits<std::int64_t>::max()) return true;
+    const std::int64_t now = clk != nullptr
+        ? clk->monotonic_ms()
+        : std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now().time_since_epoch()).count();
+    return now < deadline;
+}
+void MutablePolicyDecider::set_firewall_rules(std::vector<policy::AppFirewallRule> rules) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    firewall_rules_ = std::move(rules);
+}
+void MutablePolicyDecider::set_net_transport(policy::NetTransport transport) noexcept {
+    std::lock_guard<std::mutex> lock(mtx_);
+    net_transport_ = transport;
+}
+std::size_t MutablePolicyDecider::firewall_rule_count() const noexcept {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return firewall_rules_.size();
+}
 std::size_t MutablePolicyDecider::set_ru_intervals(std::vector<policy::IpInterval> intervals) {
     auto merged = policy::coalesce_intervals(std::move(intervals));
     const std::size_t count = merged.size();
@@ -270,6 +310,10 @@ bool MutablePolicyDecider::should_resolve_direct(std::string_view qname) const n
     if (dom.empty()) return false;
     std::lock_guard<std::mutex> lock(mtx_);
     if (!rules_.tunnel_active) return false;
+    if (rules_.trusted_horizon && !horizon_local_zone_.empty() &&
+        !rules_.horizon_dns.empty() && suffix_match(dom, horizon_local_zone_)) {
+        return true;
+    }
     const policy::DomainRule* best = nullptr;
     for (const auto& e : rules_.domains) {
         if ((!best || e.suffix.size() > best->suffix.size()) && suffix_match(dom, e.suffix)) best = &e;
@@ -299,37 +343,84 @@ void MutablePolicyDecider::learn_answer(std::string_view qname, std::span<const 
 ports::Decision MutablePolicyDecider::decide(const ports::FlowKey& flow) const noexcept {
     std::shared_ptr<const policy::PolicyEngine> eng;
     bool ks_offline = false;
+    bool pause_pass = false;
     bool block_doh = false;
     bool hit_doh = false;
+    std::optional<ports::Decision> fw_dec;
     {
         std::lock_guard<std::mutex> lock(mtx_);
         eng = engine_;
         ks_offline = rules_.kill_switch && !rules_.tunnel_active;
+        if (pause_until_mono_ms_ == std::numeric_limits<std::int64_t>::max()) {
+            pause_pass = true;
+        } else if (pause_until_mono_ms_ > 0) {
+            const std::int64_t now = pause_clock_ != nullptr
+                ? pause_clock_->monotonic_ms()
+                : std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count();
+            pause_pass = now < pause_until_mono_ms_;
+        }
         block_doh = block_client_doh_;
         if (block_doh && (flow.proto == ports::Proto::Tcp || flow.proto == ports::Proto::Udp) &&
             (flow.dst_port == 443U || flow.dst_port == 853U)) {
             hit_doh = doh_set_.contains(flow.dst_ipv4);
         }
+        if (flow.uid >= 0 && !firewall_rules_.empty()) {
+            fw_dec = policy::evaluate_app_firewall(firewall_rules_, flow.uid, net_transport_);
+        }
     }
     const auto dec = eng->decide(flow);
     const std::string_view rl(dec.rule);
     const bool own_dns = (rl == "own_upstream_dot" || rl == "tunnel_internal_dns");
-    if (ks_offline && dec.dir != Direction::Local && !own_dns) {
+    if (fw_dec.has_value() && fw_dec->dir == Direction::Block && dec.dir != Direction::Local && !own_dns) {
+        return *fw_dec;
+    }
+    if (ks_offline && !pause_pass && dec.dir != Direction::Local && !own_dns) {
         return {Direction::Block, "kill_switch_block"};
     }
     if (block_doh && hit_doh && dec.dir != Direction::Local && !own_dns) {
         return {Direction::Block, "client_doh_block"};
     }
+    if (pause_pass && dec.dir != Direction::Local && !own_dns) {
+        return {Direction::Direct, "pause_passthrough"};
+    }
+    if (fw_dec.has_value() && dec.dir != Direction::Local && !own_dns) {
+        return *fw_dec;
+    }
     return dec;
 }
 std::string MutablePolicyDecider::explain_json(std::string_view domain_or_ip, std::uint16_t dst_port,
                                                ports::Proto proto, std::int32_t uid, const filter::DnsFilterEngine* filter) const {
-    policy::Rules r; std::shared_ptr<const policy::PolicyEngine> eng; bool block_doh = false; bool hit_doh = false;
-    { std::lock_guard<std::mutex> lock(mtx_); r = rules_; eng = engine_; block_doh = block_client_doh_; }
-    std::uint32_t ip = 0; const std::string trimmed = lower_trim(domain_or_ip, false); const bool is_ip = parse_ipv4(trimmed, ip);
-    if (is_ip && block_doh && (proto == ports::Proto::Tcp || proto == ports::Proto::Udp) && (dst_port == 443U || dst_port == 853U)) {
+    policy::Rules r;
+    std::shared_ptr<const policy::PolicyEngine> eng;
+    bool block_doh = false;
+    bool hit_doh = false;
+    bool pause_pass = false;
+    std::optional<ports::Decision> fw_dec;
+    std::uint32_t ip = 0;
+    const std::string trimmed = lower_trim(domain_or_ip, false);
+    const bool is_ip = parse_ipv4(trimmed, ip);
+    {
         std::lock_guard<std::mutex> lock(mtx_);
-        hit_doh = doh_set_.contains(ip);
+        r = rules_;
+        eng = engine_;
+        block_doh = block_client_doh_;
+        if (pause_until_mono_ms_ == std::numeric_limits<std::int64_t>::max()) {
+            pause_pass = true;
+        } else if (pause_until_mono_ms_ > 0) {
+            const std::int64_t now = pause_clock_ != nullptr
+                ? pause_clock_->monotonic_ms()
+                : std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count();
+            pause_pass = now < pause_until_mono_ms_;
+        }
+        if (is_ip && block_doh && (proto == ports::Proto::Tcp || proto == ports::Proto::Udp) &&
+            (dst_port == 443U || dst_port == 853U)) {
+            hit_doh = doh_set_.contains(ip);
+        }
+        if (uid >= 0 && !firewall_rules_.empty()) {
+            fw_dec = policy::evaluate_app_firewall(firewall_rules_, uid, net_transport_);
+        }
     }
     std::string_view f_act = "none"; std::string f_rule; ports::Decision dec{Direction::Direct, "default_mode_direct"};
     if (!is_ip && filter != nullptr) {
@@ -353,10 +444,17 @@ std::string MutablePolicyDecider::explain_json(std::string_view domain_or_ip, st
         if (!hit) dec = eng->decide({0U, dst_port, proto, uid});
     }
     const bool own_dns = (std::string_view(dec.rule) == "own_upstream_dot" || std::string_view(dec.rule) == "tunnel_internal_dns");
-    if (r.kill_switch && !r.tunnel_active && dec.dir != Direction::Local && !own_dns) {
+    const bool dns_blk = (std::string_view(dec.rule) == "dns_filter_block");
+    if (fw_dec.has_value() && fw_dec->dir == Direction::Block && dec.dir != Direction::Local && !own_dns && !dns_blk) {
+        dec = *fw_dec;
+    } else if (r.kill_switch && !r.tunnel_active && !pause_pass && dec.dir != Direction::Local && !own_dns && !dns_blk) {
         dec = {Direction::Block, "kill_switch_block"};
-    } else if (block_doh && hit_doh && dec.dir != Direction::Local && !own_dns) {
+    } else if (block_doh && hit_doh && dec.dir != Direction::Local && !own_dns && !dns_blk) {
         dec = {Direction::Block, "client_doh_block"};
+    } else if (pause_pass && dec.dir != Direction::Local && !own_dns && !dns_blk) {
+        dec = {Direction::Direct, "pause_passthrough"};
+    } else if (fw_dec.has_value() && dec.dir != Direction::Local && !own_dns && !dns_blk) {
+        dec = *fw_dec;
     }
     std::string out = "{\"target\":"; json_esc(out, domain_or_ip); out += ",\"is_ip\":"; out += (is_ip ? "true" : "false"); out += ",\"direction\":"; json_esc(out, dir_name(dec.dir));
     out += ",\"rule\":"; json_esc(out, dec.rule); out += ",\"tunnel_active\":"; out += (r.tunnel_active ? "true" : "false"); out += ",\"kill_switch\":"; out += (r.kill_switch ? "true" : "false");

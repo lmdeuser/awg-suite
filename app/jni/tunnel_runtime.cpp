@@ -84,6 +84,10 @@ struct TunFdSink final : ports::IPacketSink {
     }
 };
 
+struct DropPacketSink final : ports::IPacketSink {
+    bool write_packet(std::span<const std::uint8_t>) noexcept override { return false; }
+};
+
 struct VpnIfaceSink final : ports::IPacketSink {
     awg::GoAwgIface& iface;
     std::atomic<std::uint64_t>& tx_bytes;
@@ -115,6 +119,7 @@ struct Session {
     std::uint16_t mtu{1280}, mss_clamp{1240};
     std::size_t rx_slot_cap{kMinRxSlotSize};
     std::atomic<bool> stop{false};
+    bool standby_direct{false};
     std::atomic<std::uint64_t> net_handle{0};
     std::atomic<std::uint64_t> vpn_rx_bytes{0}, vpn_tx_bytes{0}, rx_pool_drops{0};
     std::mutex q_mu, stats_mu, iface_mu, rx_mu;
@@ -229,10 +234,14 @@ void drain_tun_queue(Session& s) noexcept {
 
 int start_tunnel(const TunnelConfig& cfg, std::unique_ptr<TunnelProtectPort> protect,
                  MakeResolverFn make_resolver, PostFn post_to_resolver,
-                 std::shared_ptr<ports::IDecider> external_decider) noexcept {
+                 std::shared_ptr<ports::IDecider> external_decider,
+                 UidResolverFn uid_resolver) noexcept {
     std::lock_guard<std::mutex> lclk(g_lifecycle_mu);
     stop_tunnel_locked();
-    if (cfg.tun_fd < 0 || cfg.uapi.empty() || !protect) { if (cfg.tun_fd >= 0) ::close(cfg.tun_fd); return -EINVAL; }
+    if (cfg.tun_fd < 0 || (!cfg.direct_standby && cfg.uapi.empty()) || !protect) {
+        if (cfg.tun_fd >= 0) ::close(cfg.tun_fd);
+        return -EINVAL;
+    }
     const int flags = ::fcntl(cfg.tun_fd, F_GETFL, 0);
     if (flags >= 0) (void)::fcntl(cfg.tun_fd, F_SETFL, flags | O_NONBLOCK);
 
@@ -241,6 +250,7 @@ int start_tunnel(const TunnelConfig& cfg, std::unique_ptr<TunnelProtectPort> pro
     const std::size_t slot_cap = std::max<std::size_t>(kMinRxSlotSize, static_cast<std::size_t>(eff_mtu) + 64U);
     auto s = std::make_shared<Session>(slot_cap);
     s->tun_fd = cfg.tun_fd;
+    s->standby_direct = cfg.direct_standby;
     s->wakeup_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     s->net_handle.store(cfg.net_handle, std::memory_order_release);
     s->protect = std::move(protect);
@@ -248,10 +258,16 @@ int start_tunnel(const TunnelConfig& cfg, std::unique_ptr<TunnelProtectPort> pro
 
     const std::uint32_t eff_tun_ip = cfg.tun_ipv4_host ? cfg.tun_ipv4_host : 0x0AFF0002u;
     const std::uint32_t eff_dns_ip = cfg.dns_ipv4_host ? cfg.dns_ipv4_host : 0x0AFF0001u;
-    s->iface = std::make_unique<awg::GoAwgIface>(make_api(), *s->protect, cfg.net_handle, eff_mtu);
-    s->mtu = eff_mtu; s->mss_clamp = eff_mss;
-    if (!s->iface->set_uapi(cfg.uapi) || !s->iface->up()) {
-        s->iface.reset(); ::close(s->wakeup_fd); ::close(s->tun_fd); return -EIO;
+    s->mtu = eff_mtu;
+    s->mss_clamp = eff_mss;
+    if (!cfg.direct_standby) {
+        s->iface = std::make_unique<awg::GoAwgIface>(make_api(), *s->protect, cfg.net_handle, eff_mtu);
+        if (!s->iface->set_uapi(cfg.uapi) || !s->iface->up()) {
+            s->iface.reset();
+            ::close(s->wakeup_fd);
+            ::close(s->tun_fd);
+            return -EIO;
+        }
     }
 
     PostFn post_to_tun = [wk = std::weak_ptr<Session>(s)](std::function<void()> fn) {
@@ -263,11 +279,20 @@ int start_tunnel(const TunnelConfig& cfg, std::unique_ptr<TunnelProtectPort> pro
     const std::string mode = cfg.split_mode;
 
     s->tun_thread = std::thread([s, shared_res, post_to_tun, post_to_resolver, mode, nh = cfg.net_handle,
-                                 eff_mtu, eff_mss, eff_tun_ip, eff_dns_ip, ext = std::move(external_decider)]() {
-        TunDecider dec(mode, ext, eff_dns_ip); TunFdSink tun_sink(s->tun_fd); VpnIfaceSink vpn_sink(*s->iface, s->vpn_tx_bytes); net::MssClamper mss;
+                                 eff_mtu, eff_mss, eff_tun_ip, eff_dns_ip, ext = std::move(external_decider),
+                                 uid_res = std::move(uid_resolver)]() mutable {
+        TunDecider dec(mode, ext, eff_dns_ip);
+        TunFdSink tun_sink(s->tun_fd);
+        DropPacketSink drop_sink;
+        std::unique_ptr<VpnIfaceSink> iface_sink;
+        if (s->iface) iface_sink = std::make_unique<VpnIfaceSink>(*s->iface, s->vpn_tx_bytes);
+        ports::IPacketSink& vpn_sink = iface_sink ? static_cast<ports::IPacketSink&>(*iface_sink)
+                                                  : static_cast<ports::IPacketSink&>(drop_sink);
+        net::MssClamper mss;
         ports::NetstackConfig ncfg{}; ncfg.mtu = eff_mtu; ncfg.mss_clamp = eff_mss; ncfg.tun_ipv4_host = eff_tun_ip; ncfg.dns_ipv4_host = eff_dns_ip; ncfg.net_handle = nh;
         netstack::TunBridge bridge(ncfg, dec, tun_sink, vpn_sink, *s->protect, mss, *shared_res);
         if (post_to_resolver) bridge.set_cross_loop_dispatch(post_to_tun, post_to_resolver);
+        if (uid_res) bridge.set_uid_resolver(std::move(uid_res));
 
         std::vector<netstack::PollFdEntry> dfds; std::vector<pollfd> pfds; std::vector<std::uint8_t> buf(s->rx_slot_cap);
         while (!s->stop.load(std::memory_order_acquire)) {
@@ -308,27 +333,29 @@ int start_tunnel(const TunnelConfig& cfg, std::unique_ptr<TunnelProtectPort> pro
         }
     });
 
-    s->rx_thread = std::thread([s]() {
-        std::vector<std::uint8_t> scratch(s->rx_slot_cap);
-        while (!s->stop.load(std::memory_order_acquire)) {
-            std::uint16_t slot_idx = 0;
-            if (!s->acquire_rx_slot(slot_idx)) {
-                const std::size_t n = s->iface->read_packet(scratch, 50);
-                if (n > 0U) s->rx_pool_drops.fetch_add(1, std::memory_order_relaxed);
-                continue;
-            }
-            const std::size_t n = s->iface->read_packet(s->rx_pool[slot_idx].buf, 50);
-            if (n > 0U && n <= s->rx_slot_cap && !s->stop.load(std::memory_order_acquire)) {
-                s->vpn_rx_bytes.fetch_add(static_cast<std::uint64_t>(n), std::memory_order_relaxed);
-                if (!s->post_rx(slot_idx, static_cast<std::uint16_t>(n))) {
-                    s->release_rx_slot(slot_idx);
-                    s->rx_pool_drops.fetch_add(1, std::memory_order_relaxed);
+    if (!cfg.direct_standby) {
+        s->rx_thread = std::thread([s]() {
+            std::vector<std::uint8_t> scratch(s->rx_slot_cap);
+            while (!s->stop.load(std::memory_order_acquire)) {
+                std::uint16_t slot_idx = 0;
+                if (!s->acquire_rx_slot(slot_idx)) {
+                    const std::size_t n = s->iface->read_packet(scratch, 50);
+                    if (n > 0U) s->rx_pool_drops.fetch_add(1, std::memory_order_relaxed);
+                    continue;
                 }
-            } else {
-                s->release_rx_slot(slot_idx);
+                const std::size_t n = s->iface->read_packet(s->rx_pool[slot_idx].buf, 50);
+                if (n > 0U && n <= s->rx_slot_cap && !s->stop.load(std::memory_order_acquire)) {
+                    s->vpn_rx_bytes.fetch_add(static_cast<std::uint64_t>(n), std::memory_order_relaxed);
+                    if (!s->post_rx(slot_idx, static_cast<std::uint16_t>(n))) {
+                        s->release_rx_slot(slot_idx);
+                        s->rx_pool_drops.fetch_add(1, std::memory_order_relaxed);
+                    }
+                } else {
+                    s->release_rx_slot(slot_idx);
+                }
             }
-        }
-    });
+        });
+    }
 
     { std::lock_guard<std::mutex> lk(g_mu); g_rt = std::move(s); }
     return 0;
@@ -350,7 +377,7 @@ void on_tunnel_network_changed(std::uint64_t net_handle) noexcept {
 
 bool is_tunnel_active() noexcept {
     std::lock_guard<std::mutex> lk(g_mu);
-    return g_rt != nullptr && !g_rt->stop.load(std::memory_order_acquire);
+    return g_rt != nullptr && !g_rt->stop.load(std::memory_order_acquire) && !g_rt->standby_direct;
 }
 
 bool watchdog_stats(bool& active_out, ports::IfaceStats& stats_out) noexcept {
@@ -371,7 +398,7 @@ std::string tunnel_stats_json(std::uint64_t resolver_flushes, int resolver_prote
                               bool resolver_skipped_net, std::uint64_t path_changes) noexcept {
     std::shared_ptr<Session> s; { std::lock_guard<std::mutex> lk(g_mu); s = g_rt; }
     if (!s) {
-        return "{\"active\":false,\"mtu\":1280,\"mss_clamp\":1240,\"protected_fds\":" + std::to_string(resolver_protected_fds) +
+        return "{\"active\":false,\"standby_direct\":false,\"mtu\":1280,\"mss_clamp\":1240,\"protected_fds\":" + std::to_string(resolver_protected_fds) +
                ",\"setsocknetwork_skipped\":" + (resolver_skipped_net ? "true" : "false") +
                ",\"resolver_flush_count\":" + std::to_string(resolver_flushes) +
                ",\"path_changes\":" + std::to_string(path_changes) +
@@ -380,7 +407,9 @@ std::string tunnel_stats_json(std::uint64_t resolver_flushes, int resolver_prote
     netstack::NetstackStats st{}; { std::lock_guard<std::mutex> lk(s->stats_mu); st = s->last_stats; }
     const int p_fds = (s->protect ? s->protect->protected_fd_count() : 0) + resolver_protected_fds;
     const bool sk = s->protect ? s->protect->was_setsocknetwork_skipped() : resolver_skipped_net;
-    return std::string("{\"active\":true,\"mtu\":") + std::to_string(s->mtu) + ",\"mss_clamp\":" + std::to_string(s->mss_clamp) + ",\"net_handle\":" +
+    return std::string("{\"active\":") + (s->standby_direct ? "false" : "true") +
+           ",\"standby_direct\":" + (s->standby_direct ? "true" : "false") +
+           ",\"mtu\":" + std::to_string(s->mtu) + ",\"mss_clamp\":" + std::to_string(s->mss_clamp) + ",\"net_handle\":" +
            std::to_string(s->net_handle.load(std::memory_order_acquire)) +
            ",\"protected_fds\":" + std::to_string(p_fds) + ",\"setsocknetwork_skipped\":" + (sk ? "true" : "false") +
            ",\"path_changes\":" + std::to_string(path_changes) + ",\"vpn_tx_packets\":" + std::to_string(st.vpn_tx_packets) +

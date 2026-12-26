@@ -123,12 +123,21 @@ class GatewayConfigStoreTest {
 
     @Test
     fun loadBootstrapFallsBackToBundledAssetAndAllowsLocalOverride() {
+        val bundledDir = tempFolder.newFolder("bundled-persist")
         val bundled = GatewayConfigStore(
-            FilesDirIpc.fromFilesDir(tempFolder.root, ops),
+            FilesDirIpc.fromFilesDir(bundledDir, ops),
             cipher,
             bundledBootstrap = { validJson("http://gw.amnezia.org:80/") },
         )
         assertEquals("http://gw.amnezia.org:80/", bundled.loadBootstrap()?.gatewayEndpoint)
+        assertTrue(File(bundledDir, "ipc/gateway-config.json").isFile)
+
+        val afterReinstallWithoutAsset = GatewayConfigStore(
+            FilesDirIpc.fromFilesDir(bundledDir, ops),
+            cipher,
+            bundledBootstrap = { null },
+        )
+        assertEquals("http://gw.amnezia.org:80/", afterReinstallWithoutAsset.loadBootstrap()?.gatewayEndpoint)
 
         val overrideCfg = bundled.importBootstrap(validJson("https://custom-gw.example.com"))
         assertEquals("https://custom-gw.example.com", overrideCfg.gatewayEndpoint)
@@ -149,6 +158,8 @@ class GatewayConfigStoreTest {
         )
         FilesDirIpc.fromFilesDir(corruptLocalDir, ops).writeText("gateway-config.json", "{corrupt")
         assertEquals("http://gw.amnezia.org:80/", corruptStore.loadBootstrap()?.gatewayEndpoint)
+        val repaired = GatewayConfigStore(FilesDirIpc.fromFilesDir(corruptLocalDir, ops), cipher, bundledBootstrap = { null })
+        assertEquals("http://gw.amnezia.org:80/", repaired.loadBootstrap()?.gatewayEndpoint)
     }
 
     @Test

@@ -320,4 +320,46 @@ TEST(TunBridgeTest, DirectTcpHalfCloseDisablesWantReadAndAsyncTcpDnsSurvivesClie
     for (const auto& p : tun_sink.pkts) if (p.size() >= 54 && p[42] == 0xCA && p[43] == 0xFE) got_rep = true;
     EXPECT_TRUE(got_rep);
 }
+
+TEST(TunBridgeTest, ResolvesAndCachesFlowUidForPerAppSplitDecision) {
+    struct UidAwareDecider final : ports::IDecider {
+        ports::Decision decide(const ports::FlowKey& flow) const noexcept override {
+            if (flow.uid == 10401) {
+                return {ports::Direction::Block, "app_split_block"};
+            }
+            return {ports::Direction::Vpn, "default_mode_vpn"};
+        }
+    } dec;
+
+    ports::NetstackConfig cfg{};
+    TestSink tun_sink, vpn_sink;
+    TestProtect prot;
+    net::MssClamper mss;
+    TestAsyncRes res;
+    netstack::TunBridge bridge(cfg, dec, tun_sink, vpn_sink, prot, mss, res);
+    ASSERT_TRUE(bridge.ok());
+
+    int lookups = 0;
+    bridge.set_uid_resolver([&](std::uint8_t proto, std::uint32_t, std::uint16_t sport,
+                                std::uint32_t, std::uint16_t) -> std::int32_t {
+        ++lookups;
+        if (proto == 17U && sport == 52001U) {
+            return 10401;
+        }
+        return 10402;
+    });
+
+    const std::array<std::uint8_t, 4> payload{1, 2, 3, 4};
+    const auto app_pkt = make_udp_v4(0x0AFF0002u, 52001U, 0xC6336401u, 443U, payload);
+    bridge.on_tun_packet(app_pkt);
+    bridge.on_tun_packet(app_pkt);  // Must hit 5-tuple UID cache.
+    EXPECT_EQ(lookups, 1);
+    EXPECT_EQ(bridge.stats().blocked_packets, 2U);
+    EXPECT_EQ(bridge.stats().vpn_tx_packets, 0U);
+
+    const auto other_pkt = make_udp_v4(0x0AFF0002u, 52002U, 0xC6336401u, 443U, payload);
+    bridge.on_tun_packet(other_pkt);
+    EXPECT_EQ(lookups, 2);
+    EXPECT_EQ(bridge.stats().vpn_tx_packets, 1U);
+}
 }  // namespace

@@ -41,10 +41,19 @@ TUNNEL_ACTIVE="$TUNNEL_ACTIVE"
 NET_HANDLE="$NET_HANDLE"
 PATH_CHANGES="$PATH_CHANGES"
 FLUSH_COUNT="$FLUSH_COUNT"
+BLOCKED_PKTS="$BLOCKED_PKTS"
 LAST_CMD="$LAST_CMD"
 LAST_QNAME="$LAST_QNAME"
 LAST_QTYPE="$LAST_QTYPE"
 LAST_HOST_PORT="$LAST_HOST_PORT"
+LAST_TARGET="$LAST_TARGET"
+LAST_URL="$LAST_URL"
+LAST_EXP_SHA="$LAST_EXP_SHA"
+LAST_AUTO_HOME="$LAST_AUTO_HOME"
+LAST_APPLY_STANDBY="$LAST_APPLY_STANDBY"
+HORIZON_PIN_STATE="$HORIZON_PIN_STATE"
+TETHER_MODE="$TETHER_MODE"
+TETHER_KS="$TETHER_KS"
 SUB_COUNTRY="$SUB_COUNTRY"
 SUB_MODE="$SUB_MODE"
 SUB_TZ="$SUB_TZ"
@@ -53,6 +62,12 @@ SUB_SWITCH_OK="$SUB_SWITCH_OK"
 CONSISTENCY_OK="$CONSISTENCY_OK"
 GEO_ACTIVE="$GEO_ACTIVE"
 GEO_PLACE_ID="$GEO_PLACE_ID"
+GEO_OP="$GEO_OP"
+PAUSED="$PAUSED"
+PAUSE_TTL="$PAUSE_TTL"
+FW_BLOCK_UID="$FW_BLOCK_UID"
+LAST_UID="$LAST_UID"
+LAST_PORT="$LAST_PORT"
 ACCEL_ROT="$ACCEL_ROT"
 USER_ROT="$USER_ROT"
 S
@@ -62,7 +77,7 @@ case "${1:-}" in
     echo "List of devices attached"
     [ "$DEV_ATTACHED" = "1" ] && echo "MOCKSERIAL001 device usb:1-1 model:MockPlay"
     if [ "$LAST_CMD" = "netstack-stats" ]; then
-      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"resolver_flush_count\":$FLUSH_COUNT}"
+      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"blocked_packets\":$BLOCKED_PKTS,\"resolver_flush_count\":$FLUSH_COUNT}"
     fi
     exit 0 ;;
   get-serialno)
@@ -71,14 +86,15 @@ case "${1:-}" in
   install|reverse) exit 0 ;;
   logcat)
     [ "${2:-}" = "-c" ] && exit 0
-    echo "12-15 03:00:00.000 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"status\",\"tunnel_active\":$([ "$RESOLVER_ACTIVE" = "1" ] || [ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"vpn_path_state\":\"down\"}"
-    echo '12-15 03:00:00.001 1000 1000 I AWGPROBE: {"ok":true,"trust":"trusted","fgs_special_use_ok":true,"vpn_prepare_null":true,"exclude_route_ok":true,"vpn_establish_ok":true,"owner_uid_vpn":10123,"owner_uid_self":10123,"owner_uid_err":"","location_extras_ok":true,"provider_properties_ok":true,"mock_location_ok":true,"strongbox_unavailable":true,"tee_fallback_ok":true,"cipher_roundtrip_ok":true,"ipc_roundtrip_ok":true,"tile_service_ok":true,"active_net_handle":1167,"setsocknetwork_rc":0}'
+    echo "12-15 03:00:00.000 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"status\",\"tunnel_active\":$([ "$RESOLVER_ACTIVE" = "1" ] || [ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"vpn_path_state\":\"down\",\"tether\":\"$TETHER_MODE\"}"
+    echo '12-15 03:00:00.001 1000 1000 I AWGPROBE: {"ok":true,"trust":"trusted","fgs_special_use_ok":true,"vpn_prepare_null":true,"exclude_route_ok":true,"vpn_establish_ok":true,"owner_uid_vpn":10123,"owner_uid_tun":10123,"owner_uid_self":10123,"owner_uid_err":"","location_extras_ok":true,"provider_properties_ok":true,"mock_location_ok":true,"strongbox_unavailable":true,"tee_fallback_ok":true,"cipher_roundtrip_ok":true,"ipc_roundtrip_ok":true,"tile_service_ok":true,"active_net_handle":1167,"setsocknetwork_rc":0}'
     if [ "$LAST_CMD" = "dns-probe" ]; then
       if [ "${MOCK_TRUSTED_DOT_BLOCKED:-0}" = "1" ] && { [ "$LAST_QNAME" = "dnssec-failed.org" ] || [ "$LAST_QNAME" = "cloudflare.com" ]; } && { [ "$ACTIVE_NET" = "WIFI" ] || [ "${MOCK_FORCE_DOT_BLOCKED:-0}" = "1" ]; }; then
         echo '12-15 03:00:00.002 1000 1000 I AWGCTRL : {"cmd":"dns-probe","ok":false,"rcode":2,"ancount":0,"pinning":"system","dnssec":"enforcing","protected_fds":3,"setsocknetwork_skipped":false}'
       else
         case "$LAST_QNAME" in
           dnssec-failed.org) echo '12-15 03:00:00.002 1000 1000 I AWGCTRL : {"cmd":"dns-probe","ok":true,"rcode":2,"ancount":0,"pinning":"system","dnssec":"enforcing","protected_fds":1,"setsocknetwork_skipped":false}' ;;
+          probe.lan) echo '12-15 03:00:00.002 1000 1000 I AWGCTRL : {"cmd":"dns-probe","ok":true,"rcode":3,"ancount":0,"pinning":"system","dnssec":"enforcing","protected_fds":0,"setsocknetwork_skipped":true}' ;;
           use-application-dns.net.) echo '12-15 03:00:00.002 1000 1000 I AWGCTRL : {"cmd":"dns-probe","ok":true,"rcode":3,"ancount":0,"pinning":"system","dnssec":"enforcing","protected_fds":0,"setsocknetwork_skipped":true}' ;;
           google.com) echo '12-15 03:00:00.002 1000 1000 I AWGCTRL : {"cmd":"dns-probe","ok":true,"rcode":0,"ancount":0,"pinning":"system","dnssec":"enforcing","protected_fds":0,"setsocknetwork_skipped":true}' ;;
           wrongsan*) echo '12-15 03:00:00.002 1000 1000 I AWGCTRL : {"cmd":"dns-probe","ok":true,"rcode":2,"ancount":0,"pinning":"pinned","dnssec":"disabled","protected_fds":1,"setsocknetwork_skipped":true}' ;;
@@ -99,6 +115,18 @@ case "${1:-}" in
     fi
     if [ "$LAST_CMD" = "gateway-transport-self-test" ]; then
       echo '12-15 03:00:00.004 1000 1000 I AWGCTRL : {"ok":true,"cmd":"gateway-transport-self-test","code":6,"abi_roundtrip":true,"state_roundtrip":true,"protected_fds":1,"setsocknetwork_skipped":false}'
+    fi
+    if [ "$LAST_CMD" = "m8-transport-self-test" ]; then
+      echo '12-15 03:00:00.004 1000 1000 I AWGCTRL : {"cmd":"m8-transport-self-test","codec_ok":true,"ok":true,"vless_reality":true,"shadowsocks_aead":true,"trojan_tls":true,"protected_fds":4}'
+    fi
+    if [ "$LAST_CMD" = "m8-double-vpn-self-test" ]; then
+      echo '12-15 03:00:00.004 1000 1000 I AWGCTRL : {"cmd":"m8-double-vpn-self-test","plan_ok":true,"ok":true,"hop1_mtu":1280,"inner_mtu":1200,"inner_mss":1160,"chained_packets":1,"protected_fds":2,"dual_keys_distinct":true}'
+    fi
+    if [ "$LAST_CMD" = "m9-https-ca-status" ]; then
+      echo '12-15 03:00:00.004 1000 1000 I AWGCTRL : {"cmd":"m9-https-ca-status","ok":true,"exists":true,"fingerprint_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","banking_app_bypass":true,"banking_domain_bypass":true,"opt_in_intercept":true}'
+    fi
+    if [ "$LAST_CMD" = "m9-https-mitm-self-test" ]; then
+      echo '12-15 03:00:00.004 1000 1000 I AWGCTRL : {"cmd":"m9-https-mitm-self-test","ok":true,"ca_generated_0600":true,"blocked_url_403":true,"cosmetic_injected":true,"banking_spliced_bypass":true,"bad_upstream_rejected":true,"error":""}'
     fi
     if [ "$LAST_CMD" = "subscription-self-test" ]; then
       echo '12-15 03:00:00.004 1000 1000 I AWGCTRL : {"ok":true,"cmd":"subscription-self-test","tests":5,"x25519":true}'
@@ -123,7 +151,87 @@ case "${1:-}" in
       fi
     fi
     if [ "$LAST_CMD" = "netstack-stats" ]; then
-      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"resolver_flush_count\":$FLUSH_COUNT}"
+      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"blocked_packets\":$BLOCKED_PKTS,\"resolver_flush_count\":$FLUSH_COUNT}"
+    fi
+    if [ "$LAST_CMD" = "explain" ]; then
+      if [ -n "$FW_BLOCK_UID" ] && [ "$LAST_UID" = "$FW_BLOCK_UID" ]; then
+        echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"explain\",\"target\":\"$LAST_TARGET\",\"direction\":\"block\",\"rule\":\"app_firewall_block\",\"tunnel_active\":true}"
+      elif [ "$LAST_PORT" = "443" ] && { [ "$LAST_TARGET" = "1.1.1.1" ] || [ "$LAST_TARGET" = "8.8.8.8" ]; }; then
+        echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"explain\",\"target\":\"$LAST_TARGET\",\"direction\":\"block\",\"rule\":\"client_doh_block\",\"tunnel_active\":false}"
+      else
+      case "$LAST_TARGET" in
+        google.com) echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":true,"cmd":"explain","target":"google.com","direction":"vpn","rule":"vpn_domains_v4","tunnel_active":true}' ;;
+        *.ru) echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"explain\",\"target\":\"$LAST_TARGET\",\"direction\":\"direct\",\"rule\":\"ru_tld_domains_v4\",\"tunnel_active\":true}" ;;
+        203.0.113.*) echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"explain\",\"target\":\"$LAST_TARGET\",\"direction\":\"vpn\",\"rule\":\"default_mode_vpn\",\"tunnel_active\":true}" ;;
+        198.51.100.*) echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"explain\",\"target\":\"$LAST_TARGET\",\"direction\":\"direct\",\"rule\":\"ru_bypass_v4\",\"tunnel_active\":true}" ;;
+        *) echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"explain\",\"target\":\"$LAST_TARGET\",\"direction\":\"direct\",\"rule\":\"direct_domains_v4\",\"tunnel_active\":true}" ;;
+      esac
+      fi
+    fi
+    if [ "$LAST_CMD" = "pause" ]; then
+      echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"cmd\":\"pause\",\"ok\":true,\"paused\":true,\"remaining_sec\":${PAUSE_TTL:-120},\"standby_direct\":true,\"tunnel_active\":false}"
+    fi
+    if [ "$LAST_CMD" = "resume" ]; then
+      echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"resume","ok":true,"paused":false,"standby_direct":false,"tunnel_active":true}'
+    fi
+    if [ "$LAST_CMD" = "firewall-set" ]; then
+      echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"firewall-set","ok":true,"rules":1,"applied":1,"transport":"wifi"}'
+    fi
+    if [ "$LAST_CMD" = "geo" ]; then
+      case "$GEO_OP" in
+        set)
+          if [ "$SUB_MODE" = "enforce" ] && { [ "$SUB_TZ" = "9.0" ] || [ "$SUB_LOCALE" = "ja-JP" ]; }; then
+            echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":false,"cmd":"geo","geo_active":false,"consistency_ok":false,"reason":"timezone_solar_delta"}'
+          else
+            echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"ok\":true,\"cmd\":\"geo\",\"geo_active\":true,\"geo_country\":\"${SUB_COUNTRY:-NL}\",\"lat\":52.3676,\"lon\":4.9041,\"consistency_ok\":true,\"reason\":\"ok\"}"
+          fi ;;
+        stop) echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":true,"cmd":"geo","geo_active":false,"reason":"stopped"}' ;;
+        favorite-add) echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":true,"cmd":"geo","op":"favorite-add","count":1}' ;;
+        favorite-del) echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":true,"cmd":"geo","op":"favorite-del","count":0}' ;;
+        route-start) echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":true,"cmd":"geo","op":"route-start","route_active":true,"points":2}' ;;
+        *) echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":true,"cmd":"geo","geo_active":false}' ;;
+      esac
+    fi
+    if [ "$LAST_CMD" = "audit" ]; then
+      echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"ok":true,"cmd":"audit","healthy":true,"checks":{"ru_intervals":7437},"warnings":[],"errors":[]}'
+    fi
+    if [ "$LAST_CMD" = "ru-refresh" ]; then
+      if [ -n "$LAST_URL" ]; then
+        echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"ru-refresh","ok":false,"error":"url_rejected"}'
+      else
+        echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"ru-refresh","ok":true,"base_count":7437,"merged_count":7437,"vpn_override_count":0,"old_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","new_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","error":""}'
+      fi
+    fi
+    if [ "$LAST_CMD" = "ru-rollback" ]; then
+      if [ "$LAST_EXP_SHA" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]; then
+        echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"ru-rollback","ok":true,"previous_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","restored_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","error":""}'
+      else
+        echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"ru-rollback","ok":false,"error":"RU table changed concurrently; rollback refused"}'
+      fi
+    fi
+    if [ "$LAST_CMD" = "adblock-probe" ]; then
+      echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"adblock-probe","ok":true,"verdict":"always_null","blocked":{"name":"doubleclick.net","ok":true,"rcode":0,"addresses":["0.0.0.0"],"error":""},"control":{"name":"example.com","ok":true,"rcode":0,"addresses":["8.6.112.8"],"error":""},"error":""}'
+    fi
+    if [ "$LAST_CMD" = "tether-mode" ] || [ "$LAST_CMD" = "tether-status" ]; then
+      lock_b=$([ "$ALWAYS_ON_LOCK" = "1" ] && [ "$ALWAYS_ON_APP" = "dev.awg.suite" ] && echo true || echo false)
+      ks_b=$([ "$TETHER_KS" = "true" ] && echo true || echo false)
+      keep_b=$([ "$ks_b" = "true" ] && echo false || echo true)
+      if [ "$TETHER_MODE" = "dns" ]; then
+        echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"cmd\":\"$LAST_CMD\",\"ok\":true,\"mode\":\"dns\",\"status\":\"offload-risk\",\"clients_filtered_dns\":true,\"clients_routed_vpn\":false,\"clients_direct_data\":true,\"clients_keep_internet_under_lockdown\":$keep_b,\"lockdown_enabled\":$lock_b,\"kill_switch\":$ks_b,\"bpf_offload_enabled\":true,\"root_available\":false,\"active_ifaces\":[\"ap0\"]}"
+      elif [ "$TETHER_MODE" = "full" ]; then
+        echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"cmd\":\"$LAST_CMD\",\"ok\":true,\"mode\":\"full\",\"status\":\"na\",\"clients_filtered_dns\":false,\"clients_routed_vpn\":false,\"clients_direct_data\":true,\"clients_keep_internet_under_lockdown\":$keep_b,\"lockdown_enabled\":$lock_b,\"kill_switch\":$ks_b,\"bpf_offload_enabled\":true,\"root_available\":false,\"active_ifaces\":[\"ap0\"]}"
+      else
+        echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"cmd\":\"$LAST_CMD\",\"ok\":true,\"mode\":\"off\",\"status\":\"off\",\"clients_filtered_dns\":false,\"clients_routed_vpn\":false,\"clients_direct_data\":true,\"clients_keep_internet_under_lockdown\":$keep_b,\"lockdown_enabled\":$lock_b,\"kill_switch\":$ks_b,\"bpf_offload_enabled\":true,\"root_available\":false,\"active_ifaces\":[\"ap0\"]}"
+      fi
+    fi
+    if [ "$LAST_CMD" = "horizon-probe" ]; then
+      if [ "$HORIZON_PIN_STATE" = "good" ]; then
+        stby=$([ "$LAST_AUTO_HOME" = "true" ] && echo true || echo false)
+        sdir=$([ "$stby" = "true" ] && [ "$LAST_APPLY_STANDBY" = "true" ] && echo true || echo false)
+        echo "12-15 03:00:00.006 1000 1000 I AWGCTRL : {\"cmd\":\"horizon-probe\",\"trusted\":true,\"standby_home_gateway\":$stby,\"matched_horizon\":\"t11-home\",\"local_zone\":\"lan\",\"sealed_zones\":[],\"tunnel_active\":false,\"standby_direct\":$sdir}"
+      else
+        echo '12-15 03:00:00.006 1000 1000 I AWGCTRL : {"cmd":"horizon-probe","trusted":false,"standby_home_gateway":false,"sealed_zones":["lan"],"tunnel_active":false,"standby_direct":false}'
+      fi
     fi
     exit 0 ;;
   exec-out)
@@ -136,6 +244,32 @@ case "${1:-}" in
   *) exit 0 ;;
 esac
 case "${1:-}" in
+  pm)
+    if [ "${2:-}" = "list" ]; then
+      echo "package:dev.awg.suite uid:10466"
+    fi
+    exit 0 ;;
+  ip*)
+    echo "12: tun0: <POINTOPOINT,UP,LOWER_UP> mtu 1280"
+    echo "    inet6 fd00::1/128 scope global"
+    echo "    inet6 fe80::1/64 scope link"
+    exit 0 ;;
+  *nc*8.8.8.8*53*)
+    BLOCKED_PKTS=$((BLOCKED_PKTS + 1))
+    save
+    exit 0 ;;
+  ping)
+    host="${*: -1}"
+    case "$host" in
+      gosuslugi.ru) echo "PING gosuslugi.ru (198.51.100.11) 56(84) bytes of data." ;;
+      ya.ru) echo "PING ya.ru (198.51.100.12) 56(84) bytes of data." ;;
+      vk.com) echo "PING vk.com (198.51.100.13) 56(84) bytes of data." ;;
+      ozon.ru) echo "PING ozon.ru (198.51.100.14) 56(84) bytes of data." ;;
+      nalog.gov.ru) echo "PING nalog.gov.ru (198.51.100.15) 56(84) bytes of data." ;;
+      example.com) echo "PING example.com (203.0.113.10) 56(84) bytes of data." ;;
+      *) echo "PING $host ($host) 56(84) bytes of data." ;;
+    esac
+    exit 0 ;;
   screencap)
     exit 0 ;;
   uiautomator|cat)
@@ -152,21 +286,47 @@ case "${1:-}" in
       *) echo "<node text=\"$RU_TITLE\"/><node text=\"$RU_SUBMIT\"/>" ;;
     esac
     exit 0 ;;
-  run-as)
+  run-as*)
+    if [ "${1:-}" != "run-as" ]; then
+      case "$1" in
+        *horizons.d/t11.conf*)
+          body="$(cat)"
+          if printf '%s' "$body" | grep -q 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'; then
+            HORIZON_PIN_STATE="bad"
+          else
+            HORIZON_PIN_STATE="good"
+          fi
+          save ;;
+        *"rm -rf files/horizons.d"*) HORIZON_PIN_STATE="none"; save ;;
+        *"test -d files/horizons.d"*) exit 1 ;;
+        *"pwd"*) echo "/data/user/0/dev.awg.suite" ;;
+        *"cat >"*) cat >/dev/null ;;
+      esac
+      exit 0
+    fi
     shift 2
     case "${1:-}" in
       pwd) echo "/data/user/0/dev.awg.suite" ;;
-      sh) cat >/dev/null ;;
+      stat) printf '600\n600\n' ;;
+      sh) ;;
       test) exit 1 ;;
     esac
     if [ "$LAST_CMD" = "netstack-stats" ]; then
-      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"resolver_flush_count\":$FLUSH_COUNT}"
+      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"blocked_packets\":$BLOCKED_PKTS,\"resolver_flush_count\":$FLUSH_COUNT}"
     fi
     exit 0 ;;
   am)
     shift
     if [ "${1:-}" = "broadcast" ]; then
       shift
+      LAST_URL=""
+      LAST_EXP_SHA=""
+      LAST_AUTO_HOME="true"
+      LAST_APPLY_STANDBY="false"
+      LAST_UID="-1"
+      LAST_PORT="443"
+      GEO_OP=""
+      FW_ACT=""
       while [ "$#" -gt 0 ]; do
         case "${1:-}" in
           --es)
@@ -174,13 +334,29 @@ case "${1:-}" in
               cmd) LAST_CMD="${3:-}" ;;
               qname) LAST_QNAME="${3:-}" ;;
               host_port) LAST_HOST_PORT="${3:-}" ;;
+              target) LAST_TARGET="${3:-}" ;;
+              url) LAST_URL="${3:-}" ;;
+              expected_sha256) LAST_EXP_SHA="${3:-}" ;;
               country) SUB_COUNTRY="${3:-}" ;;
-              mode) SUB_MODE="${3:-}" ;;
+              mode) SUB_MODE="${3:-}"; [ "$LAST_CMD" = "tether-mode" ] && TETHER_MODE="${3:-off}" ;;
               locale|locale_tag) SUB_LOCALE="${3:-}" ;;
+              op) GEO_OP="${3:-}" ;;
+              action) FW_ACT="${3:-}" ;;
             esac; shift 3 ;;
           --ef) [ "${2:-}" = "tz_offset" ] || [ "${2:-}" = "tz_offset_hours" ] && SUB_TZ="${3:-0.0}"; shift 3 ;;
-          --ei) [ "${2:-}" = "qtype" ] && LAST_QTYPE="${3:-1}"; shift 3 ;;
-          --ez) shift 3 ;;
+          --ei)
+            case "${2:-}" in
+              qtype) LAST_QTYPE="${3:-1}" ;;
+              uid) LAST_UID="${3:- -1}" ;;
+              port) LAST_PORT="${3:-443}" ;;
+              ttl) PAUSE_TTL="${3:-120}" ;;
+            esac; shift 3 ;;
+          --ez)
+            case "${2:-}" in
+              auto_home_horizon) LAST_AUTO_HOME="${3:-true}" ;;
+              apply_standby) LAST_APPLY_STANDBY="${3:-false}" ;;
+              kill_switch) TETHER_KS="${3:-false}" ;;
+            esac; shift 3 ;;
           *) shift ;;
         esac
       done
@@ -199,6 +375,17 @@ case "${1:-}" in
         esac
       fi
       [ "$LAST_CMD" = "sub-revoke" ] && { GEO_ACTIVE="0"; SUB_COUNTRY=""; GEO_PLACE_ID=""; }
+      [ "$LAST_CMD" = "geo" ] && [ "$GEO_OP" = "set" ] && {
+        if [ "$SUB_MODE" = "enforce" ] && { [ "$SUB_TZ" = "9.0" ] || [ "$SUB_LOCALE" = "ja-JP" ]; }; then
+          GEO_ACTIVE="0"
+        else
+          GEO_ACTIVE="1"
+        fi
+      }
+      [ "$LAST_CMD" = "geo" ] && [ "$GEO_OP" = "stop" ] && GEO_ACTIVE="0"
+      [ "$LAST_CMD" = "firewall-set" ] && { [ "$FW_ACT" = "block" ] && FW_BLOCK_UID="10466" || FW_BLOCK_UID=""; }
+      [ "$LAST_CMD" = "pause" ] && { PAUSED="1"; TUNNEL_ACTIVE="0"; }
+      [ "$LAST_CMD" = "resume" ] && { PAUSED="0"; TUNNEL_ACTIVE="1"; }
       [ "$LAST_CMD" = "resolver-start" ] && RESOLVER_ACTIVE="1"
       [ "$LAST_CMD" = "resolver-stop" ] && RESOLVER_ACTIVE="0"
       [ "$LAST_CMD" = "tunnel-start" ] && { TUNNEL_ACTIVE="1"; RESOLVER_ACTIVE="1"; }
@@ -206,12 +393,21 @@ case "${1:-}" in
       save
     fi
     if [ "$LAST_CMD" = "netstack-stats" ]; then
-      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"resolver_flush_count\":$FLUSH_COUNT}"
+      echo "12-15 03:00:00.005 1000 1000 I AWGCTRL : {\"cmd\":\"netstack-stats\",\"active\":$([ "$TUNNEL_ACTIVE" = "1" ] && echo true || echo false),\"mtu\":1280,\"mss_clamp\":1240,\"net_handle\":$NET_HANDLE,\"protected_fds\":2,\"setsocknetwork_skipped\":false,\"path_changes\":$PATH_CHANGES,\"blocked_packets\":$BLOCKED_PKTS,\"resolver_flush_count\":$FLUSH_COUNT}"
     fi
     exit 0 ;;
   dumpsys)
     if [ "${2:-}" = "meminfo" ]; then
       echo "  TOTAL PSS:   42184            TOTAL RSS:   91234      TOTAL SWAP PSS:        0"
+      exit 0
+    fi
+    if [ "${2:-}" = "tethering" ]; then
+      echo "Tethering:"
+      echo "  Configuration:"
+      echo "    enableBpfOffload: true"
+      echo "  Tether state:"
+      echo "    ap0 - TetheredState - lastError = 0"
+      echo "    Current upstream interface(s): [wlan0]"
       exit 0
     fi
     if [ "${2:-}" = "package" ]; then
@@ -317,10 +513,19 @@ TUNNEL_ACTIVE="0"
 NET_HANDLE="11"
 PATH_CHANGES="0"
 FLUSH_COUNT="0"
+BLOCKED_PKTS="0"
 LAST_CMD=""
 LAST_QNAME=""
 LAST_QTYPE="1"
 LAST_HOST_PORT=""
+LAST_TARGET=""
+LAST_URL=""
+LAST_EXP_SHA=""
+LAST_AUTO_HOME="true"
+LAST_APPLY_STANDBY="false"
+HORIZON_PIN_STATE="none"
+TETHER_MODE="off"
+TETHER_KS="false"
 SUB_COUNTRY=""
 SUB_MODE="warn"
 SUB_TZ="0.0"
@@ -329,6 +534,12 @@ SUB_SWITCH_OK="0"
 CONSISTENCY_OK="1"
 GEO_ACTIVE="0"
 GEO_PLACE_ID=""
+GEO_OP=""
+PAUSED="0"
+PAUSE_TTL="120"
+FW_BLOCK_UID=""
+LAST_UID="-1"
+LAST_PORT="443"
 ACCEL_ROT="1"
 USER_ROT="0"
 S
@@ -430,8 +641,25 @@ assert_grep "TRUST_CLASS=trusted" "$log_file" "missing trusted run in log"
 assert_grep "TRUST_CLASS=untrusted" "$log_file" "missing untrusted run in log"
 assert_grep "PASS trusted:CTRL_STATUS" "$log_file" "missing trusted CTRL_STATUS"
 assert_grep "PASS untrusted:CTRL_STATUS" "$log_file" "missing untrusted CTRL_STATUS"
+assert_grep "PASS trusted:T1" "$log_file" "missing trusted T1"
+assert_grep "PASS trusted:T2" "$log_file" "missing trusted T2"
+assert_grep "PASS trusted:T3" "$log_file" "missing trusted T3"
+assert_grep "PASS trusted:T4" "$log_file" "missing trusted T4"
+assert_grep "PASS trusted:T5" "$log_file" "missing trusted T5"
+assert_grep "PASS trusted:T6" "$log_file" "missing trusted T6"
+assert_grep "PASS trusted:T7" "$log_file" "missing trusted T7"
+assert_grep "PASS trusted:T8" "$log_file" "missing trusted T8"
+assert_grep "PASS trusted:T9" "$log_file" "missing trusted T9"
+assert_grep "PASS trusted:T10" "$log_file" "missing trusted T10"
+assert_grep "PASS trusted:T11" "$log_file" "missing trusted T11"
 assert_grep "PASS trusted:T12" "$log_file" "missing trusted T12"
 assert_grep "PASS untrusted:T12" "$log_file" "missing untrusted T12"
+assert_grep "PASS trusted:T13" "$log_file" "missing trusted T13"
+assert_grep "PASS trusted:T14" "$log_file" "missing trusted T14"
+assert_grep "PASS trusted:T15" "$log_file" "missing trusted T15"
+assert_grep "PASS trusted:T16" "$log_file" "missing trusted T16"
+assert_grep "PASS trusted:T17" "$log_file" "missing trusted T17"
+assert_grep "PASS trusted:T18" "$log_file" "missing trusted T18"
 assert_grep "PASS trusted:T26" "$log_file" "missing trusted T26"
 assert_grep "PASS untrusted:T26" "$log_file" "missing untrusted T26"
 assert_grep "PASS trusted:T27" "$log_file" "missing trusted T27"
@@ -455,6 +683,12 @@ assert_grep "PASS trusted:T33" "$log_file" "missing trusted T33"
 assert_grep "PASS untrusted:T33" "$log_file" "missing untrusted T33"
 assert_grep "PASS trusted:T36" "$log_file" "missing trusted T36"
 assert_grep "PASS untrusted:T36" "$log_file" "missing untrusted T36"
+assert_grep "PASS trusted:T_M8_TRANSPORTS" "$log_file" "missing trusted T_M8_TRANSPORTS"
+assert_grep "PASS untrusted:T_M8_TRANSPORTS" "$log_file" "missing untrusted T_M8_TRANSPORTS"
+assert_grep "PASS trusted:T_M8_DOUBLE_VPN" "$log_file" "missing trusted T_M8_DOUBLE_VPN"
+assert_grep "PASS untrusted:T_M8_DOUBLE_VPN" "$log_file" "missing untrusted T_M8_DOUBLE_VPN"
+assert_grep "PASS trusted:T_M9_HTTPS" "$log_file" "missing trusted T_M9_HTTPS"
+assert_grep "PASS untrusted:T_M9_HTTPS" "$log_file" "missing untrusted T_M9_HTTPS"
 assert_grep "PASS T24" "$log_file" "missing T24"
 assert_grep "PASS T28" "$log_file" "missing T28"
 assert_grep "ADB:shell am broadcast .*--es cmd resolver-start" "$MOCK_LOG" "missing resolver-start broadcast"

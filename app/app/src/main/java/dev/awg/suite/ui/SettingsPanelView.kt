@@ -80,7 +80,9 @@ class SettingsPanelView(context: Context) : ScrollView(context) {
         root.addView(switchRow(R.string.settings_autostart_title, TextView(context).apply {
             text = context.getString(R.string.settings_autostart_desc); textSize = 12f; setTextColor(AmoledTheme.TEXT_SECONDARY)
         }, autostartSwitch), gap)
-        root.addView(switchRow(R.string.settings_fake_gps_title, fakeGpsSubTv, fakeGpsSwitch), gap)
+        root.addView(switchRow(R.string.settings_fake_gps_title, fakeGpsSubTv, fakeGpsSwitch).apply {
+            setOnClickListener { showCoordinatePickerDialog() }
+        }, gap)
         root.addView(navRow(R.string.settings_theme_title, null, themeValTv) {
             Toast.makeText(context, "${context.getString(R.string.settings_theme_amoled)} (#000000)", Toast.LENGTH_SHORT).show()
         }, gap)
@@ -155,6 +157,63 @@ class SettingsPanelView(context: Context) : ScrollView(context) {
         PremiumKeySheet.show(context, summary, actions, prefillKey = prefillKey) { updated ->
             render(updated, prefs, fakeGpsOn, fakeGpsBind, fakeGpsDenied)
             onPremiumUpdated?.invoke(updated)
+        }
+    }
+
+    private fun showCoordinatePickerDialog() {
+        val favs = dev.awg.suite.geo.FavoritePlacesStore.load(context.filesDir)
+        val coordsEt = android.widget.EditText(context).apply {
+            hint = context.getString(R.string.settings_fake_gps_coords_hint)
+            setTextColor(AmoledTheme.TEXT_PRIMARY); setHintTextColor(AmoledTheme.TEXT_SECONDARY)
+        }
+        val labelEt = android.widget.EditText(context).apply {
+            hint = context.getString(R.string.settings_fake_gps_label_hint)
+            setTextColor(AmoledTheme.TEXT_PRIMARY); setHintTextColor(AmoledTheme.TEXT_SECONDARY)
+        }
+        val ccEt = android.widget.EditText(context).apply {
+            hint = context.getString(R.string.settings_fake_gps_country_hint)
+            setTextColor(AmoledTheme.TEXT_PRIMARY); setHintTextColor(AmoledTheme.TEXT_SECONDARY)
+        }
+        lateinit var dlg: AlertDialog
+        val wrap = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(16f), dp(16f), dp(12f))
+            background = AmoledTheme.cardDrawable(context, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER)
+            addView(txt(18f, AmoledTheme.TEXT_PRIMARY, true).apply { text = context.getString(R.string.settings_fake_gps_title) })
+            addView(coordsEt); addView(labelEt); addView(ccEt)
+            if (favs.isNotEmpty()) {
+                val joined = favs.take(5).joinToString(", ") { "${it.label} (${it.country})" }
+                addView(txt(12f, AmoledTheme.TEXT_SECONDARY, false).apply {
+                    text = context.getString(R.string.settings_fake_gps_saved_prefix, favs.size, joined)
+                })
+            }
+            addView(Button(context).apply {
+                text = context.getString(R.string.common_save); isAllCaps = false; textSize = 13.5f; setTextColor(Color.BLACK)
+                minimumHeight = dp(AmoledTheme.MIN_TOUCH_DP); minHeight = dp(AmoledTheme.MIN_TOUCH_DP)
+                background = AmoledTheme.cardDrawable(context, AmoledTheme.MINT, Color.TRANSPARENT, 10f, 0f)
+                setOnClickListener {
+                    val pair = dev.awg.suite.geo.FavoritePlacesStore.parseCoordinateInput(coordsEt.text.toString())
+                    val cc = ccEt.text.toString().trim().uppercase(java.util.Locale.ROOT).ifEmpty { "NL" }
+                    val label = labelEt.text.toString().trim().ifEmpty { context.getString(R.string.settings_fake_gps_custom_label) }
+                    val ccValid = cc.length == 2 && cc.all { it in 'A'..'Z' }
+                    if (pair == null || !ccValid) {
+                        Toast.makeText(context, context.getString(R.string.settings_fake_gps_invalid_input), Toast.LENGTH_SHORT).show()
+                    } else {
+                        val place = dev.awg.suite.geo.GeoPlace("fav-" + System.currentTimeMillis(), label, pair.first, pair.second, 15.0, 10.0, cc)
+                        runCatching { dev.awg.suite.geo.FavoritePlacesStore.upsert(context.filesDir, place) }
+                        val res = dev.awg.suite.ctrl.SubCtrlHandler.sharedGeoBinder(context)
+                            .bindForPlace(place, dev.awg.suite.ctrl.SubCtrlHandler.loadGeoConfig(context))
+                        if (res.applied) {
+                            runCatching { dev.awg.suite.ctrl.SubCtrlHandler.sharedUiStore(context).setFakeGpsEnabled(true) }
+                            render(summary, prefs, fakeGpsEnabled = true, fakeGpsBinding = "$label (${place.country})", mockDenied = false)
+                        }
+                        Toast.makeText(context, if (res.applied) "$label (${place.country})" else res.reason, Toast.LENGTH_SHORT).show()
+                        dlg.dismiss()
+                    }
+                }
+            }, LinearLayout.LayoutParams(mp, wc).apply { topMargin = dp(10f) })
+        }
+        dlg = AlertDialog.Builder(context).setView(wrap).create().apply {
+            show(); AmoledTheme.disableForceDark(this); window?.setBackgroundDrawable(AmoledTheme.cardDrawable(context, AmoledTheme.CARD_SURFACE, AmoledTheme.CARD_BORDER))
         }
     }
 

@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <array>
 #include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <event2/event.h>
 #include <fcntl.h>
@@ -131,6 +132,7 @@ struct DotStubServer::Impl {
     std::uint64_t queries{0}, handshakes{0}; std::vector<std::unique_ptr<Conn>> conns; bool ready{false};
     Impl(resolver::EventLoop& loop, DotStubOptions opts) noexcept
         : base(static_cast<event_base*>(loop.native_handle())), mode(opts.mode), handler(std::move(opts.handler)) {
+        (void)std::signal(SIGPIPE, SIG_IGN);
         if (!loop.ok() || !base || opts.temp_dir.empty() || opts.temp_dir == "/tmp" || opts.temp_dir.rfind("/tmp/", 0) == 0) return;
         std::error_code ec; std::filesystem::create_directories(opts.temp_dir, ec); if (ec) return;
         static std::atomic<std::uint64_t> seq{0};

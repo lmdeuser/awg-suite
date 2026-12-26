@@ -56,6 +56,7 @@ object AwgCoreBridge {
     external fun nativeResolverShutdown()
 
     external fun nativeTunnelStart(tunFd: Int, uapi: String, netHandle: Long, splitMode: String): Int
+    external fun nativeTunnelStartStandby(tunFd: Int, netHandle: Long): Int
     external fun nativeTunnelStop()
     external fun nativeOnNetworkChanged(netHandle: Long)
     external fun nativeNetstackStatsJson(): String
@@ -77,7 +78,82 @@ object AwgCoreBridge {
     @JvmStatic external fun nativePolicyLoadRuCidrs(packedIntervals: ByteArray): Int
     @JvmStatic external fun nativePolicyAutoDomainsJson(): String
     @JvmStatic external fun nativePolicySetBlockClientDoh(enabled: Boolean)
+    @JvmStatic external fun nativePolicySetFirewallJson(firewallJson: String, transport: String): Int
+    @JvmStatic external fun nativePolicySetTransport(transport: String)
+    @JvmStatic external fun nativePauseStartJson(ttlSec: Int): String
+    @JvmStatic external fun nativePauseResumeJson(): String
+    @JvmStatic external fun nativePauseStatusJson(): String
     @JvmStatic external fun nativePolicyExplain(target: String, dstPort: Int, proto: Int, uid: Int): String
+    @JvmStatic external fun nativePolicyApplyFiles(
+        policyConf: String,
+        directExceptionsConf: String,
+        appSplitConf: String,
+        splitMode: String,
+        splitRoutes: String,
+        tunnelActive: Boolean,
+        horizonTrusted: Boolean,
+        horizonStandby: Boolean,
+        pkgUidMap: String,
+    ): Boolean
+    @JvmStatic external fun nativeCtrlExplainJson(target: String, dstPort: Int, proto: Int, uid: Int): String
+    @JvmStatic external fun nativeCtrlAuditJson(resolverOk: Boolean, rootKeyWritable: Boolean): String
     @JvmStatic external fun nativeFeedValidate(candidate: String, previousValidRules: Long): String
+    @JvmStatic external fun nativeAdblockProbeJson(blockedDomain: String, controlDomain: String, verdict: String, netHandle: Long): String
+    @JvmStatic external fun nativeRuFeedPublishJson(rawZoneText: String, directExceptionsText: String, stateDir: String): String
+    @JvmStatic external fun nativeRuFeedRollbackJson(stateDir: String, expectedSha256: String, directExceptionsText: String): String
     @JvmStatic external fun nativeHorizonProbe(fd: Int, netHandle: Long, spkiMatched: Boolean): Boolean
+    @JvmStatic external fun nativeHorizonEvaluateJson(
+        profilesConfText: String,
+        uplinksText: String,
+        netHandle: Long,
+        autoHomeHorizon: Boolean,
+        timeoutMs: Int,
+    ): String
+    @JvmStatic external fun nativeHorizonStatusJson(): String
+    @JvmStatic external fun nativeTetherEvaluateJson(
+        configuredMode: String,
+        dumpsysText: String,
+        ipAddrJson: String,
+        tunnelActive: Boolean,
+        lockdownEnabled: Boolean,
+        killSwitch: Boolean,
+        rootAvailable: Boolean,
+        fullRulesInstalled: Boolean,
+    ): String
+    @JvmStatic external fun nativeTetherRootPlanJson(
+        op: String,
+        ifacesCsv: String,
+        tunIface: String,
+        fwmark: Int,
+        tableId: Int,
+        mssClamp: Int,
+    ): String
+    @JvmStatic external fun nativeTetherDetectLeftoversJson(
+        ipRuleOut: String,
+        mangleOut: String,
+        natOut: String,
+        filterOut: String,
+        fwmark: Int,
+        tableId: Int,
+    ): String
+    @JvmStatic external fun nativeParsePhase2ProfileJson(raw: String): String
+    @JvmStatic external fun nativeParseSubscriptionPayloadJson(urlOrEmpty: String, payload: String): String
+    @JvmStatic external fun nativeXraySelfTestJson(netHandle: Long): String
+    @JvmStatic external fun nativeDoubleVpnPlanJson(
+        hop1Uapi: String,
+        hop2Uapi: String,
+        hop1Mtu: Int,
+        hop1Country: String,
+        hop2Country: String,
+    ): String
+    @JvmStatic external fun nativeDoubleVpnSelfTestJson(netHandle: Long): String
+    @JvmStatic external fun nativeHttpsCaEnsureJson(caDir: String): String
+    @JvmStatic external fun nativeHttpsCaReset(caDir: String): Boolean
+    @JvmStatic external fun nativeHttpsPolicyEvaluateJson(
+        enabled: Boolean,
+        optInPackagesCsv: String,
+        packageName: String,
+        sni: String,
+    ): String
+    @JvmStatic external fun nativeHttpsMitmSelfTestJson(caDir: String): String
 }

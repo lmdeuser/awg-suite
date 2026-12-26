@@ -175,6 +175,8 @@
     <string name="protection_toggle_adblock_desc">Блокировать рекламу и трекеры</string>
     <string name="protection_toggle_kill_switch">Kill Switch</string>
     <string name="protection_toggle_kill_switch_desc">Блокировать трафик без VPN при обрыве туннеля</string>
+    <string name="protection_toggle_https">HTTPS-фильтрация (опционально)</string>
+    <string name="protection_toggle_https_desc">Локальный CA устройства (0600); банки и pinned-приложения всегда в обходе</string>
     <string name="protection_update_filters">Обновить фильтры</string>
     <string name="protection_filters_updated">Фильтры обновлены</string>
     <string name="protection_filters_update_failed">Ошибка обновления фильтров: %1$s</string>
@@ -224,6 +226,12 @@
     <string name="settings_fake_gps_desc">Синхронизировать геолокацию с сервером VPN</string>
     <string name="settings_fake_gps_hint">Разрешите фиктивные местоположения в параметрах разработчика</string>
     <string name="settings_fake_gps_denied">Нет разрешения на фиктивное местоположение</string>
+    <string name="settings_fake_gps_coords_hint">широта, долгота (напр. 52.3676, 4.9041)</string>
+    <string name="settings_fake_gps_label_hint">Название (напр. Амстердам)</string>
+    <string name="settings_fake_gps_country_hint">Код страны ISO-2 (напр. NL)</string>
+    <string name="settings_fake_gps_saved_prefix">Сохранённые (%1$d): %2$s</string>
+    <string name="settings_fake_gps_invalid_input">Неверные координаты или код страны</string>
+    <string name="settings_fake_gps_custom_label">Точка</string>
     <string name="settings_theme_title">Тема</string>
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_language_title">Язык</string>

@@ -109,6 +109,29 @@ bool UnboundEventContext::configure_from_text(std::string_view cfg, std::string_
     if (!ok() || !impl_->loop.on_loop_thread() || impl_->finalized || !impl_->apply_cfg_raw(cfg, dir)) return false;
     impl_->saved_cfg = std::string(cfg); impl_->saved_dir = std::string(dir); return true;
 }
+bool UnboundEventContext::reconfigure_from_text(std::string_view cfg, std::string_view dir) noexcept {
+    if (!ok() || !impl_->loop.on_loop_thread() || !impl_->ctx) return false;
+    auto old_inflight = std::move(impl_->inflight);
+    impl_->inflight.clear();
+    for (const auto& s : old_inflight) if (s->async_id != 0) (void)ub_cancel(impl_->ctx, s->async_id);
+    ub_ctx_delete(impl_->ctx); impl_->ctx = nullptr;
+    const std::string prev_cfg = impl_->saved_cfg;
+    const std::string prev_dir = impl_->saved_dir;
+    impl_->saved_cfg = std::string(cfg);
+    impl_->saved_dir = std::string(dir);
+    bool reinit_ok = impl_->init_ctx();
+    if (!reinit_ok) {
+        impl_->destroy_ctx();
+        impl_->saved_cfg = prev_cfg;
+        impl_->saved_dir = prev_dir;
+        (void)impl_->init_ctx();
+    } else {
+        impl_->finalized = true;
+        impl_->flushes.fetch_add(1, std::memory_order_relaxed);
+    }
+    for (auto& s : old_inflight) if (s->cb && !s->done) { auto cb = std::move(s->cb); s->done = true; cb(ResolveResult{2, {}, 0, "reconfigured", false}); }
+    return reinit_ok;
+}
 bool UnboundEventContext::resolve_event(std::string_view qname, int rrtype, int rrclass, ResolveCallback cb) noexcept {
     if (!ok() || !impl_->loop.on_loop_thread() || qname.empty()) return false;
     auto pin = impl_; pin->finalized = true;

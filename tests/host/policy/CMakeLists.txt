@@ -1,0 +1,30 @@
+add_executable(awg_policy_mode_test test_mode.cpp)
+target_compile_features(awg_policy_mode_test PRIVATE cxx_std_20)
+target_link_libraries(awg_policy_mode_test PRIVATE awg_policy GTest::gtest_main)
+add_test(NAME policy_mode COMMAND awg_policy_mode_test)
+
+add_executable(awg_policy_split_routes_test test_split_routes.cpp)
+target_compile_features(awg_policy_split_routes_test PRIVATE cxx_std_20)
+target_link_libraries(awg_policy_split_routes_test PRIVATE awg_policy GTest::gtest_main)
+add_test(NAME policy_split_routes COMMAND awg_policy_split_routes_test)
+
+add_executable(awg_policy_conf_test test_policy_conf.cpp)
+target_compile_features(awg_policy_conf_test PRIVATE cxx_std_20)
+target_link_libraries(awg_policy_conf_test PRIVATE awg_policy GTest::gtest_main)
+add_test(NAME policy_conf COMMAND awg_policy_conf_test)
+
+add_executable(awg_policy_exceptions_test test_direct_exceptions.cpp)
+target_compile_features(awg_policy_exceptions_test PRIVATE cxx_std_20)
+target_link_libraries(awg_policy_exceptions_test PRIVATE awg_policy GTest::gtest_main)
+add_test(NAME policy_exceptions COMMAND awg_policy_exceptions_test)
+
+add_executable(awg_policy_app_split_test test_app_split.cpp)
+target_compile_features(awg_policy_app_split_test PRIVATE cxx_std_20)
+target_link_libraries(awg_policy_app_split_test PRIVATE awg_policy GTest::gtest_main)
+add_test(NAME policy_app_split COMMAND awg_policy_app_split_test)
+
+add_executable(awg_policy_kill_switch_test test_kill_switch.cpp)
+target_compile_features(awg_policy_kill_switch_test PRIVATE cxx_std_20)
+target_include_directories(awg_policy_kill_switch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../fakes")
+target_link_libraries(awg_policy_kill_switch_test PRIVATE awg_policy awg_ports GTest::gtest_main)
+add_test(NAME policy_kill_switch COMMAND awg_policy_kill_switch_test)

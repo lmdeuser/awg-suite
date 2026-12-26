@@ -1,4 +1,5 @@
-add_library(awg_horizon STATIC src/horizon.cpp)
+add_library(awg_horizon STATIC src/horizon.cpp src/spki_pin.cpp src/conf.cpp src/tls_probe.cpp src/evaluate.cpp)
 awg_apply_core_flags(awg_horizon)
 target_include_directories(awg_horizon PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(awg_horizon PUBLIC awg_ports)
+target_compile_definitions(awg_horizon PRIVATE $<$<BOOL:${AWG_ENABLE_RESOLVER}>:AWG_HORIZON_HAS_OPENSSL=1>)
+target_link_libraries(awg_horizon PUBLIC awg_ports PRIVATE $<$<BOOL:${AWG_ENABLE_RESOLVER}>:awg::ssl awg::crypto>)

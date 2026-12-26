@@ -31,6 +31,11 @@ data class SubCtrlParams(
     val uuid: String = "",
     val name: String = "",
     val description: String = "",
+    val placeId: String = "",
+    val coords: String = "",
+    val routeFile: String = "",
+    val speedMps: Double = 5.0,
+    val loopRoute: Boolean = false,
 )
 
 data class GatewayOpOutcome(
@@ -120,6 +125,11 @@ object SubCtrlHandler {
             uuid = intent.getStringExtra("uuid").orEmpty(),
             name = intent.getStringExtra("name").orEmpty(),
             description = intent.getStringExtra("description").orEmpty(),
+            placeId = intent.getStringExtra("place_id").orEmpty(),
+            coords = intent.getStringExtra("coords").orEmpty(),
+            routeFile = intent.getStringExtra("route_file").orEmpty(),
+            speedMps = doubleExtra(intent, "speed_mps") ?: 5.0,
+            loopRoute = boolExtra(intent, "loop", false),
         )
     }
 
@@ -130,13 +140,15 @@ object SubCtrlHandler {
             val stubBase = getOrInitStubState(appCtx)
             val diskCfg = loadGeoConfig(appCtx, stubBase.baseGeoConfig)
             val stubState = SubCtrlState(stubBase.store, stubBase.geoBinder, stubBase.geoPlaces, diskCfg, true, stubBase.clientOpener, stubBase.applyTunnelConfig)
-            if (cmd == "sub-status" || cmd == "geo") return handle(cmd, params, stubState)
+            if (cmd == "sub-status") return handle(cmd, params, stubState)
+            if (cmd == "geo") return handleGeo(params, stubState, effectiveGeoCfg(params, stubState), appCtx.filesDir)
             return stubClient().use { c -> runWithClient(cmd, params, stubState, effectiveGeoCfg(params, stubState), c) }
         }
         val base = getOrInitAppState(appCtx, debuggable)
         val diskCfg = loadGeoConfig(appCtx, base.baseGeoConfig)
         val state = SubCtrlState(base.store, base.geoBinder, base.geoPlaces, diskCfg, debuggable, base.clientOpener, base.applyTunnelConfig)
-        if (cmd == "sub-status" || cmd == "geo") return handle(cmd, params, state)
+        if (cmd == "sub-status") return handle(cmd, params, state)
+        if (cmd == "geo") return handleGeo(params, state, effectiveGeoCfg(params, state), appCtx.filesDir)
         if (params.offlineStub) return notConfiguredJson(cmd, params, effectiveGeoCfg(params, state))
         return delegateToVpnService(appCtx, cmd, params)
     }
@@ -381,13 +393,102 @@ object SubCtrlHandler {
         )
     }
 
-    private fun handleGeo(params: SubCtrlParams, state: SubCtrlState, geoCfg: FakeGpsConfig): String {
-        if (params.op.equals("stop", ignoreCase = true)) {
+    private fun handleGeo(params: SubCtrlParams, state: SubCtrlState, geoCfg: FakeGpsConfig, filesDir: File? = null): String {
+        val op = params.op.trim().lowercase(Locale.ROOT)
+        if (op == "stop" || op == "route-stop") {
             state.geoBinder.unbind()
-            return jsonObj("ok" to true, "cmd" to "geo", "op" to "stop", "geo_active" to false, "geo_place_id" to "", "geo_country" to "", "consistency_mode" to geoCfg.mode.name.lowercase(Locale.ROOT), "consistency_ok" to true, "reason" to "stopped")
+            return jsonObj("ok" to true, "cmd" to "geo", "op" to op, "geo_active" to false, "route_active" to false, "geo_place_id" to "", "geo_country" to "", "consistency_mode" to geoCfg.mode.name.lowercase(Locale.ROOT), "consistency_ok" to true, "reason" to "stopped")
+        }
+        if (op == "set") {
+            val allPlaces = if (filesDir != null) FavoritePlacesStore.load(filesDir) + state.geoPlaces else state.geoPlaces
+            val res = when {
+                params.coords.isNotBlank() -> {
+                    val pair = FavoritePlacesStore.parseCoordinateInput(params.coords)
+                    if (pair == null) {
+                        return jsonObj("ok" to false, "cmd" to "geo", "op" to "set", "geo_active" to false, "reason" to "invalid_coords")
+                    }
+                    val cc = params.country.trim().uppercase(Locale.ROOT).ifEmpty { "NL" }
+                    val custom = GeoPlace("custom", params.name.ifBlank { "Custom" }, pair.first, pair.second, 15.0, 10.0, cc)
+                    state.geoBinder.bindForPlace(custom, geoCfg, params.tzOffsetHours, params.localeTag)
+                }
+                params.placeId.isNotBlank() -> {
+                    val p = GeoPlaces.findById(allPlaces, params.placeId)
+                    if (p == null) {
+                        return jsonObj("ok" to false, "cmd" to "geo", "op" to "set", "geo_active" to false, "reason" to "place_not_found")
+                    }
+                    val exitCc = params.country.trim().uppercase(Locale.ROOT).ifEmpty { p.country }
+                    state.geoBinder.bindForPlace(p, geoCfg, params.tzOffsetHours, params.localeTag, exitCountry = exitCc)
+                }
+                params.country.isNotBlank() -> state.geoBinder.bindForCountry(params.country, geoCfg, allPlaces, params.tzOffsetHours, params.localeTag)
+                else -> return jsonObj("ok" to false, "cmd" to "geo", "op" to "set", "geo_active" to false, "reason" to "missing_target")
+            }
+            val sample = state.geoBinder.lastSample()
+            return jsonObj(
+                "ok" to res.applied, "cmd" to "geo", "op" to "set", "geo_active" to res.applied,
+                "geo_place_id" to res.place?.id.orEmpty(), "geo_country" to res.place?.country.orEmpty(),
+                "lat" to (sample?.lat?.toString() ?: ""), "lon" to (sample?.lon?.toString() ?: ""),
+                "consistency_mode" to res.report.mode.name.lowercase(Locale.ROOT),
+                "consistency_ok" to res.report.ok, "reason" to res.reason,
+            )
+        }
+        if (op == "favorite-add" && filesDir != null) {
+            val pair = FavoritePlacesStore.parseCoordinateInput(params.coords)
+                ?: return jsonObj("ok" to false, "cmd" to "geo", "op" to op, "error" to "invalid_coords")
+            val id = params.placeId.trim().ifEmpty { "fav-" + System.currentTimeMillis() }
+            val label = params.name.trim().ifEmpty { id }
+            val cc = params.country.trim().uppercase(Locale.ROOT).ifEmpty { "NL" }
+            val list = runCatching {
+                FavoritePlacesStore.upsert(filesDir, GeoPlace(id, label, pair.first, pair.second, 15.0, 10.0, cc))
+            }.getOrNull() ?: return jsonObj("ok" to false, "cmd" to "geo", "op" to op, "error" to "save_failed")
+            return jsonObj("ok" to true, "cmd" to "geo", "op" to op, "id" to id, "count" to list.size)
+        }
+        if (op == "favorite-list" && filesDir != null) {
+            val list = FavoritePlacesStore.load(filesDir)
+            return jsonObj("ok" to true, "cmd" to "geo", "op" to op, "count" to list.size)
+        }
+        if (op == "favorite-del" && filesDir != null) {
+            val list = runCatching { FavoritePlacesStore.delete(filesDir, params.placeId) }.getOrNull()
+                ?: return jsonObj("ok" to false, "cmd" to "geo", "op" to op, "error" to "delete_failed")
+            return jsonObj("ok" to true, "cmd" to "geo", "op" to op, "count" to list.size)
+        }
+        if (op == "route-start" && filesDir != null) {
+            val rf = params.routeFile.trim()
+            if (rf.isEmpty() || '/' in rf || '\\' in rf || rf.contains("..")) {
+                return jsonObj("ok" to false, "cmd" to "geo", "op" to op, "error" to "invalid_route_file")
+            }
+            val file = File(filesDir, rf)
+            val canonDir = runCatching { filesDir.canonicalPath }.getOrNull().orEmpty()
+            val canonFile = runCatching { file.canonicalPath }.getOrNull().orEmpty()
+            if (canonDir.isEmpty() || !canonFile.startsWith(canonDir + File.separator) || !file.isFile) {
+                return jsonObj("ok" to false, "cmd" to "geo", "op" to op, "error" to "invalid_route_file")
+            }
+            val raw = runCatching {
+                val maxBytes = 4 * 1024 * 1024
+                val baos = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                file.inputStream().use { inp ->
+                    while (baos.size() < maxBytes) {
+                        val n = inp.read(buf, 0, minOf(buf.size, maxBytes - baos.size()))
+                        if (n <= 0) break
+                        baos.write(buf, 0, n)
+                    }
+                }
+                baos.toByteArray().toString(Charsets.UTF_8)
+            }.getOrDefault("")
+            val pts = GpxKmlRouteParser.parse(raw)
+            val ok = pts.isNotEmpty() && state.geoBinder.startRoute(pts, params.speedMps, params.loopRoute, geoCfg)
+            return jsonObj("ok" to ok, "cmd" to "geo", "op" to op, "points" to pts.size, "route_active" to state.geoBinder.isRouteActive())
         }
         val geo = state.geoBinder.activeStatus()
-        return jsonObj("ok" to true, "cmd" to "geo", "op" to "status", "geo_active" to (geo?.applied == true), "geo_place_id" to geo?.place?.id.orEmpty(), "geo_country" to geo?.place?.country.orEmpty(), "consistency_mode" to (geo?.report?.mode ?: geoCfg.mode).name.lowercase(Locale.ROOT), "consistency_ok" to (geo?.report?.ok ?: true), "reason" to (geo?.reason ?: "idle"))
+        val sample = state.geoBinder.lastSample()
+        return jsonObj(
+            "ok" to true, "cmd" to "geo", "op" to "status", "geo_active" to (geo?.applied == true || state.geoBinder.isRouteActive()),
+            "route_active" to state.geoBinder.isRouteActive(),
+            "geo_place_id" to geo?.place?.id.orEmpty(), "geo_country" to geo?.place?.country.orEmpty(),
+            "lat" to (sample?.lat?.toString() ?: ""), "lon" to (sample?.lon?.toString() ?: ""),
+            "consistency_mode" to (geo?.report?.mode ?: geoCfg.mode).name.lowercase(Locale.ROOT),
+            "consistency_ok" to (geo?.report?.ok ?: true), "reason" to (geo?.reason ?: "idle"),
+        )
     }
 
     fun sharedUiStore(context: Context): SubscriptionUiStore {

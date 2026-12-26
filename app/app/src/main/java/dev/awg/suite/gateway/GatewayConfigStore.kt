@@ -25,7 +25,11 @@ class GatewayConfigStore(
 
     fun loadBootstrap(): GatewayConfig? = synchronized(keyLock) {
         val local = storage.readText(BOOTSTRAP_FILE)?.let { runCatching { GatewayConfig.parse(it) }.getOrNull() }
-        local ?: bundledBootstrap?.invoke()?.takeIf { it.isNotBlank() }?.let { runCatching { GatewayConfig.parse(it) }.getOrNull() }
+        if (local != null) return@synchronized local
+        val bundledRaw = bundledBootstrap?.invoke()?.takeIf { it.isNotBlank() } ?: return@synchronized null
+        val parsed = runCatching { GatewayConfig.parse(bundledRaw) }.getOrNull() ?: return@synchronized null
+        runCatching { storage.writeText(BOOTSTRAP_FILE, bundledRaw.removePrefix("\uFEFF")) }
+        parsed
     }
 
     fun putSecret(kind: GatewaySecretKind, plaintext: ByteArray) {

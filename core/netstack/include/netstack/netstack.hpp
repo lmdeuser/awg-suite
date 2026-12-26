@@ -49,6 +49,12 @@ struct PollFdEntry {
 class TunBridge final : public ports::ITunnelStreamTransport {
 public:
     using PostFn = std::function<bool(std::function<void()>)>;
+    using UidResolverFn = std::function<std::int32_t(
+        std::uint8_t proto,
+        std::uint32_t src_ip,
+        std::uint16_t src_port,
+        std::uint32_t dst_ip,
+        std::uint16_t dst_port)>;
 
     TunBridge(ports::NetstackConfig cfg,
               ports::IDecider& decider,
@@ -66,6 +72,7 @@ public:
     void set_net_handle(std::uint64_t net_handle) noexcept;
     std::uint64_t net_handle() const noexcept;
     void set_cross_loop_dispatch(PostFn post_to_tun, PostFn post_to_listener) noexcept;
+    void set_uid_resolver(UidResolverFn resolver) noexcept;
 
     void on_tun_packet(std::span<const std::uint8_t> pkt) noexcept;
     void on_tun_rx_from_vpn(std::span<const std::uint8_t> pkt) noexcept;

@@ -6,6 +6,7 @@ import java.io.Closeable
 class SocketProtector(
     private val vpnProtect: (Int) -> Boolean,
     private val isTunnelOrKillSwitchActive: () -> Boolean,
+    private val resolveUid: ((Int, Int, Int, Int, Int) -> Int)? = null,
 ) {
     @Suppress("unused")
     fun protect(fd: Int): Boolean {
@@ -13,6 +14,15 @@ class SocketProtector(
         if (vpnProtect(fd)) return true
         return !isTunnelOrKillSwitchActive()
     }
+
+    @Suppress("unused")
+    fun resolveConnectionOwnerUid(
+        proto: Int,
+        srcIp: Int,
+        srcPort: Int,
+        dstIp: Int,
+        dstPort: Int,
+    ): Int = resolveUid?.invoke(proto, srcIp, srcPort, dstIp, dstPort) ?: -1
 }
 
 class GatewayTransport private constructor(

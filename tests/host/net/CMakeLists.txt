@@ -12,3 +12,8 @@ add_executable(awg_test_latency_probe test_latency_probe.cpp)
 target_compile_features(awg_test_latency_probe PRIVATE cxx_std_20)
 target_link_libraries(awg_test_latency_probe PRIVATE awg_net GTest::gtest_main)
 add_test(NAME net_latency_probe COMMAND awg_test_latency_probe)
+
+add_executable(awg_test_tether test_tether.cpp)
+target_compile_features(awg_test_tether PRIVATE cxx_std_20)
+target_link_libraries(awg_test_tether PRIVATE awg_net GTest::gtest_main)
+add_test(NAME net_tether COMMAND awg_test_tether)
